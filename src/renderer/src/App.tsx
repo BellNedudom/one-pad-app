@@ -9,7 +9,7 @@ import { Home } from './components/Home'
 import { TrashIcon } from './components/Icons'
 import { SettingsSheet } from './components/SettingsSheet'
 import { handleEscape } from './lib/escape'
-import { fontCss, loadLineSeed } from './lib/fonts'
+import { fontCss } from './lib/fonts'
 import { I18nContext, STRINGS } from './lib/i18n'
 import { softSpring, spring } from './lib/motion'
 import { isMac, isWin, modKey } from './lib/platform'
@@ -71,7 +71,6 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
-  const [lineSeedReady, setLineSeedReady] = useState(false)
 
   const editors = useRef(new Map<string, EditorHandle>())
   const openRef = useRef(open)
@@ -89,7 +88,6 @@ export default function App() {
       setNotes(n)
       setInfo(i)
     })
-    loadLineSeed().then(setLineSeedReady)
     return api.onSettingsChanged(setSettings)
   }, [])
 
@@ -309,7 +307,6 @@ export default function App() {
                   note={open.note}
                   isNew={open.isNew}
                   settings={settings}
-                  lineSeedReady={lineSeedReady}
                   onPersist={persist}
                   onRemove={remove}
                   onBack={() => void leaveEditor()}
@@ -323,7 +320,6 @@ export default function App() {
             open={settingsOpen}
             settings={settings}
             info={info}
-            lineSeedReady={lineSeedReady}
             onChange={updateSettings}
             onClose={() => setSettingsOpen(false)}
           />

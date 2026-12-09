@@ -14,14 +14,12 @@ export function SettingsSheet({
   open,
   settings,
   info,
-  lineSeedReady,
   onChange,
   onClose
 }: {
   open: boolean
   settings: Settings
   info: AppInfo | null
-  lineSeedReady: boolean
   onChange: (patch: Partial<Settings>) => void
   onClose: () => void
 }) {
@@ -94,7 +92,6 @@ export function SettingsSheet({
                         label={f.label}
                         css={f.css}
                         selected={settings.fontFamily === f.id}
-                        missing={f.id === 'line-seed-sans-th' && !lineSeedReady}
                         onSelect={(fontFamily) => onChange({ fontFamily })}
                       />
                     ))}
@@ -181,14 +178,12 @@ function FontTile({
   label,
   css,
   selected,
-  missing,
   onSelect
 }: {
   id: FontId
   label: string
   css: string
   selected: boolean
-  missing: boolean
   onSelect: (id: FontId) => void
 }) {
   const { t } = useI18n()
@@ -202,7 +197,6 @@ function FontTile({
     >
       <span className="font-tile-sample">กขค Aa</span>
       <span className="font-tile-name">{label}</span>
-      {missing && <span className="font-tile-missing">{t.fontMissing}</span>}
       <AnimatePresence>
         {selected && (
           <motion.span className="font-tile-check" initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }} transition={bouncy}>

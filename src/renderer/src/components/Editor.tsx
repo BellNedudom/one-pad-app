@@ -43,7 +43,6 @@ interface EditorProps {
   note: Note
   isNew: boolean
   settings: Settings
-  lineSeedReady: boolean
   onPersist(note: Note): Promise<void>
   onRemove(id: string): Promise<void>
   /** Ask the app to close the editor (runs prepareLeave). */
@@ -358,7 +357,6 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
                 <TextPopover
                   prefs={prefs}
                   settings={settings}
-                  lineSeedReady={props.lineSeedReady}
                   onChange={updatePrefs}
                   onClose={() => setPopover(false)}
                 />
@@ -451,13 +449,11 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
 function TextPopover({
   prefs,
   settings,
-  lineSeedReady,
   onChange,
   onClose
 }: {
   prefs: Prefs
   settings: Settings
-  lineSeedReady: boolean
   onChange: (p: Partial<Prefs>) => void
   onClose: () => void
 }) {
@@ -494,12 +490,10 @@ function TextPopover({
       <div className="font-list">
         {fontOptions.map((f) => {
           const selected = prefs.fontFamily === f.id
-          const missing = f.id === 'line-seed-sans-th' && !lineSeedReady
           return (
             <button key={f.id ?? 'app'} type="button" className={`font-row ${selected ? 'selected' : ''}`} onClick={() => onChange({ fontFamily: f.id })}>
               <span className="font-row-name" style={{ fontFamily: f.css }}>
                 {f.label}
-                {missing && <small>{t.fontMissing}</small>}
               </span>
               <span className="font-row-sample" style={{ fontFamily: f.css }}>
                 {t.fontPreview}

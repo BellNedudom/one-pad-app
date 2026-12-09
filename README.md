@@ -87,8 +87,8 @@ npm run dev
 
 ### ฟอนต์ LINE Seed Sans TH
 
-ฟอนต์นี้ไม่มีให้ติดตั้งผ่าน npm ต้องนำไฟล์ `.woff2` (เช่น `LINESeedSansTH_W_Rg.woff2`, `LINESeedSansTH_W_Bd.woff2`)
-จาก https://seed.line.me มาใส่ในโฟลเดอร์ `src/renderer/public/fonts/line-seed/` ถ้ายังไม่มีไฟล์ แอพจะใช้ Noto Sans Thai แทน
+ฝังมากับแอพแล้ว (ไฟล์ทางการจาก https://seed.line.me เวอร์ชัน 1.003, license SIL Open Font License 1.1)
+อยู่ในโฟลเดอร์ `src/renderer/src/assets/fonts/line-seed/`
 
 ---
 

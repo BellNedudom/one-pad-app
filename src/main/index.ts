@@ -265,6 +265,11 @@ function registerIpc(): void {
 
 // ---------- app lifecycle ----------
 
+// ONEPAD_DATA_DIR lets tests use a throw-away folder instead of your real notes.
+// It also gets its own profile, so a test copy can run beside your normal OnePad.
+const testDataDir = process.env.ONEPAD_DATA_DIR
+if (testDataDir) app.setPath('userData', join(testDataDir, 'profile'))
+
 if (!app.requestSingleInstanceLock()) {
   app.quit() // OnePad is already open: the running copy comes to the front instead
 } else {
@@ -276,8 +281,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
-    // ONEPAD_DATA_DIR lets tests use a throw-away folder instead of your real notes.
-    store = new Store(process.env.ONEPAD_DATA_DIR || join(app.getPath('userData'), 'data'))
+    store = new Store(testDataDir || join(app.getPath('userData'), 'data'))
     await store.init()
     settings = await store.loadSettings()
     nativeTheme.themeSource = settings.theme

@@ -1031,10 +1031,6 @@ html.platform-mac .editor-bar {
   font-size: 12px;
   color: var(--text-2);
 }
-.font-tile-missing {
-  font-size: 11px;
-  color: var(--warning);
-}
 .font-tile-check {
   position: absolute;
   top: 8px;
