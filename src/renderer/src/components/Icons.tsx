@@ -1,0 +1,114 @@
+// Small line icons in the spirit of SF Symbols.
+import type { SVGProps } from 'react'
+
+type P = SVGProps<SVGSVGElement> & { size?: number }
+
+function Svg({ size = 18, children, ...rest }: P) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...rest}
+    >
+      {children}
+    </svg>
+  )
+}
+
+export const PlusIcon = (p: P) => (
+  <Svg {...p} strokeWidth={2.4}>
+    <path d="M12 5v14M5 12h14" />
+  </Svg>
+)
+export const SearchIcon = (p: P) => (
+  <Svg {...p}>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m20 20-4.2-4.2" />
+  </Svg>
+)
+export const GearIcon = (p: P) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.54V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.54-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.54V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.54 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9a1.7 1.7 0 0 0 1.54 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z" />
+  </Svg>
+)
+export const ChevronLeftIcon = (p: P) => (
+  <Svg {...p} strokeWidth={2.2}>
+    <path d="m15 18-6-6 6-6" />
+  </Svg>
+)
+export const TrashIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7" />
+  </Svg>
+)
+export const UndoIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+  </Svg>
+)
+export const RedoIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="m15 14 5-5-5-5" />
+    <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+  </Svg>
+)
+export const TextFormatIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M3 19 8.5 5h1L15 19M5 14.5h8" />
+    <path d="M17.5 19v-6.5M15 15.5c0-1.7 1.1-3 2.8-3s2.7 1.2 2.7 2.9V19M20.5 16.6c-.7-.4-1.6-.6-2.6-.5-1.6.2-2.6 1-2.4 2.1.2 1 1.4 1.4 2.8 1 .9-.3 1.7-.9 2.2-1.6" />
+  </Svg>
+)
+export const CheckIcon = (p: P) => (
+  <Svg {...p} strokeWidth={2.4}>
+    <path d="m5 12.5 4.5 4.5L19 7.5" />
+  </Svg>
+)
+export const SortIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5" />
+  </Svg>
+)
+export const GridIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="4" y="4" width="6.5" height="6.5" rx="1.8" />
+    <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8" />
+    <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8" />
+    <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8" />
+  </Svg>
+)
+export const StackIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="7" y="3.5" width="13.5" height="11" rx="2.5" />
+    <path d="M17 17.5v.5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 3 18v-6.5A2.5 2.5 0 0 1 5.5 9H6" />
+  </Svg>
+)
+export const NoteIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="4.5" y="3" width="15" height="18" rx="3.5" />
+    <path d="M8.5 8h7M8.5 12h7M8.5 16h4" />
+  </Svg>
+)
+export const XIcon = (p: P) => (
+  <Svg {...p} strokeWidth={2.2}>
+    <path d="M6 6l12 12M18 6 6 18" />
+  </Svg>
+)
+export const FolderIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.2H18a2.5 2.5 0 0 1 2.5 2.5v7.8A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5z" />
+  </Svg>
+)
+export const MinusIcon = (p: P) => (
+  <Svg {...p} strokeWidth={2.2}>
+    <path d="M5 12h14" />
+  </Svg>
+)
