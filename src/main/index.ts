@@ -103,7 +103,9 @@ function createWindow(): void {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      spellcheck: false // the spellchecker may download dictionaries; OnePad stays fully offline
+      spellcheck: false, // the spellchecker may download dictionaries; OnePad stays fully offline
+      v8CacheOptions: 'bypassHeatCheck', // cache compiled code right away: faster start next time
+      backgroundThrottling: true
     }
   }
   if (isMac) {
@@ -269,6 +271,10 @@ function registerIpc(): void {
 // It also gets its own profile, so a test copy can run beside your normal OnePad.
 const testDataDir = process.env.ONEPAD_DATA_DIR
 if (testDataDir) app.setPath('userData', join(testDataDir, 'profile'))
+
+// Turn off browser features a notes app never uses, to save memory and CPU.
+app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaSessionService,SpareRendererForSitePerProcess,Translate')
+app.commandLine.appendSwitch('disable-background-networking')
 
 if (!app.requestSingleInstanceLock()) {
   app.quit() // OnePad is already open: the running copy comes to the front instead

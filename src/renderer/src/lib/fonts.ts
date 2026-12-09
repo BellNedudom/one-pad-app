@@ -4,18 +4,7 @@
 // packages. LINE Seed Sans TH is not on npm, so its official .woff2 files
 // (SIL OFL 1.1) live in src/renderer/src/assets/fonts/line-seed/.
 
-import '@fontsource/noto-sans-thai/400.css'
-import '@fontsource/noto-sans-thai/500.css'
-import '@fontsource/noto-sans-thai/600.css'
-import '@fontsource/noto-sans-thai/700.css'
-import '@fontsource/sarabun/400.css'
-import '@fontsource/sarabun/500.css'
-import '@fontsource/sarabun/600.css'
-import '@fontsource/sarabun/700.css'
-import '@fontsource/ibm-plex-sans-thai/400.css'
-import '@fontsource/ibm-plex-sans-thai/500.css'
-import '@fontsource/ibm-plex-sans-thai/600.css'
-import '@fontsource/ibm-plex-sans-thai/700.css'
+import '../assets/fonts/fonts.css' // Thai + Latin, woff2 only (made by scripts/make-fonts-css.mjs)
 import '../assets/fonts/line-seed/line-seed-sans-th.css'
 
 import type { FontId } from '../../../shared/types'

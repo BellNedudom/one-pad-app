@@ -139,55 +139,20 @@ kbd {
   isolation: isolate;
 }
 
-/* Soft colour fields behind the glass, so the frosted surfaces have something to refract. */
+/* Soft colour fields behind the glass, so the frosted surfaces have something to refract.
+   Static gradients (no blur filter, no animation): free to draw, nothing repaints while idle. */
 .ambient {
   position: fixed;
   inset: 0;
   z-index: -1;
-  overflow: hidden;
   pointer-events: none;
+  background:
+    radial-gradient(circle at 8% 4%, var(--blob-1), transparent 42%),
+    radial-gradient(circle at 96% 42%, var(--blob-2), transparent 40%),
+    radial-gradient(circle at 45% 108%, var(--blob-3), transparent 42%);
 }
-.blob {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(70px);
-  animation: drift 26s ease-in-out infinite alternate;
-}
-.b1 {
-  width: 46vw;
-  height: 46vw;
-  left: -12vw;
-  top: -14vw;
-  background: var(--blob-1);
-}
-.b2 {
-  width: 40vw;
-  height: 40vw;
-  right: -10vw;
-  top: 18vh;
-  background: var(--blob-2);
-  animation-duration: 32s;
-}
-.b3 {
-  width: 36vw;
-  height: 36vw;
-  left: 26vw;
-  bottom: -18vw;
-  background: var(--blob-3);
-  animation-duration: 38s;
-}
-html.glass .blob {
+html.glass .ambient {
   opacity: 0.6;
-}
-@keyframes drift {
-  to {
-    transform: translate(4vw, 3vh) scale(1.08);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .blob {
-    animation: none;
-  }
 }
 
 /* ---------- glass surfaces ---------- */
@@ -195,8 +160,8 @@ html.glass .blob {
 .glass-card,
 .glass-panel {
   position: relative;
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
 }
 /* Bright specular rim along the top edge, dimmer at the bottom: the "liquid glass" edge. */
 .glass-card::before,

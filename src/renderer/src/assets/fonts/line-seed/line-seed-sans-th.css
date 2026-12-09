@@ -1,11 +1,5 @@
-/* LINE Seed Sans TH v1.003 — © LY Corp., SIL Open Font License 1.1 (see LICENSE.md). */
-@font-face {
-  font-family: 'LINE Seed Sans TH';
-  font-style: normal;
-  font-weight: 100;
-  font-display: swap;
-  src: url(./LINESeedSansTH_W_Th.woff2) format('woff2');
-}
+/* LINE Seed Sans TH v1.003 — © LY Corp., SIL Open Font License 1.1 (see LICENSE.md).
+   Only Regular and Bold are bundled: OnePad uses weights 400–700. */
 @font-face {
   font-family: 'LINE Seed Sans TH';
   font-style: normal;
@@ -19,18 +13,4 @@
   font-weight: 700;
   font-display: swap;
   src: url(./LINESeedSansTH_W_Bd.woff2) format('woff2');
-}
-@font-face {
-  font-family: 'LINE Seed Sans TH';
-  font-style: normal;
-  font-weight: 800;
-  font-display: swap;
-  src: url(./LINESeedSansTH_W_XBd.woff2) format('woff2');
-}
-@font-face {
-  font-family: 'LINE Seed Sans TH';
-  font-style: normal;
-  font-weight: 900;
-  font-display: swap;
-  src: url(./LINESeedSansTH_W_He.woff2) format('woff2');
 }

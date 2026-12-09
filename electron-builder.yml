@@ -1,23 +1,62 @@
+# Builds the OnePad installers.
+#   Windows: npm run dist:win  -> release/OnePad-Setup-<version>.exe
+#   macOS:   npm run dist:mac  -> release/OnePad-<version>-mac.dmg  (must run on a Mac)
 appId: com.bellnedudom.onepad
 productName: OnePad
+copyright: Copyright © 2026 BellNedudom
 directories:
   output: release
   buildResources: build
+
+# Only the built app goes in. Everything is bundled by Vite, so no node_modules are needed.
 files:
   - out/**
   - package.json
+  - '!**/*.map'
 asar: true
+# Smallest possible installer (slower to build, same speed to run).
+compression: maximum
+# Electron ships translations for ~55 languages (~49 MB). OnePad only needs Thai and English.
+electronLanguages:
+  - th
+  - en-US
+  - en
+npmRebuild: false
+afterPack: scripts/after-pack.cjs
+
 win:
+  icon: build/icon.png
   target:
     - target: nsis
       arch: [x64]
+
+# Windows installer + uninstaller
 nsis:
-  oneClick: false
+  oneClick: false # show the setup wizard
+  perMachine: false # install for this user only: no admin rights needed
+  allowElevation: true
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always # OnePad icon on the Desktop
+  createStartMenuShortcut: true
+  shortcutName: OnePad
+  runAfterFinish: true
+  # Your notes are NOT deleted when OnePad is uninstalled, so reinstalling brings them back.
+  deleteAppDataOnUninstall: false
+  installerLanguages:
+    - th_TH
+    - en_US
+  multiLanguageInstaller: true
+  language: '1054' # Thai
+  uninstallDisplayName: OnePad
   artifactName: OnePad-Setup-${version}.${ext}
+
 mac:
+  icon: build/icon.png
   category: public.app-category.productivity
   target:
     - target: dmg
       arch: [universal]
   artifactName: OnePad-${version}-mac.${ext}
+
+dmg:
+  title: OnePad

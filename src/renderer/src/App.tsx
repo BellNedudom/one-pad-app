@@ -1,7 +1,7 @@
 // Top-level app: loads data, switches between the overview and the editor,
 // handles keyboard shortcuts and the "close window" flow.
 import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppInfo, MenuCommand, Note, Settings } from '../../shared/types'
 import { Dialog } from './components/Dialog'
 import { Editor, type EditorHandle } from './components/Editor'
@@ -246,9 +246,11 @@ export default function App() {
   }, [])
 
   // ----- derived -----
+  // Filtering waits for a quiet moment while typing, so the search box never lags.
+  const deferredQuery = useDeferredValue(query)
   const visibleNotes = useMemo(
-    () => notes.filter((n) => noteMatches(n, query)).sort((a, b) => b.updatedAt - a.updatedAt),
-    [notes, query]
+    () => notes.filter((n) => noteMatches(n, deferredQuery)).sort((a, b) => b.updatedAt - a.updatedAt),
+    [notes, deferredQuery]
   )
   const hiddenIds = useMemo(() => (open ? [...closingIds, open.note.id] : closingIds), [open, closingIds])
 
@@ -259,11 +261,7 @@ export default function App() {
     <I18nContext.Provider value={{ t: STRINGS[lang], lang }}>
       <MotionConfig reducedMotion="user">
         <div className="app">
-          <div className="ambient" aria-hidden="true">
-            <span className="blob b1" />
-            <span className="blob b2" />
-            <span className="blob b3" />
-          </div>
+          <div className="ambient" aria-hidden="true" />
 
           <motion.div
             className="home-layer"
