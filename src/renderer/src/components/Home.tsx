@@ -1,35 +1,69 @@
-// The overview: title bar, search row, and the grid of note cards.
+// The overview: title bar, search row, filters, and the note cards.
 import { AnimatePresence, motion } from 'motion/react'
-import { forwardRef, type RefObject } from 'react'
-import type { Note, Settings } from '../../../shared/types'
-import { fontCss } from '../lib/fonts'
+import type { RefObject } from 'react'
+import type { ColorId, Folder, Settings, SortMode, ViewMode } from '../../../shared/types'
 import { useI18n } from '../lib/i18n'
+import type { Item } from '../lib/library'
 import { bouncy, spring } from '../lib/motion'
 import { shortcut } from '../lib/platform'
-import { cardText, formatDate } from '../lib/text'
 import { IconButton } from './Controls'
-import { GearIcon, GridIcon, NoteIcon, PlusIcon, SearchIcon, SortIcon, StackIcon, TrashIcon, XIcon } from './Icons'
+import { FolderHeading } from './FolderHeading'
+import {
+  CompactIcon,
+  FolderIcon,
+  GearIcon,
+  GridIcon,
+  ListIcon,
+  NoteIcon,
+  PlusIcon,
+  SearchIcon,
+  SortIcon,
+  StackIcon,
+  TrashIcon,
+  XIcon
+} from './Icons'
+import { FilterBar, type Filter } from './Labels'
+import { MenuButton } from './Menu'
+import { NoteGrid, type GridActions } from './NoteGrid'
 
 interface HomeProps {
-  notes: Note[]
+  items: Item[]
+  folders: Folder[]
+  /** The folder being shown, or null for the overview. */
+  folder: Folder | null
+  /** Start with the folder name selected, ready to type. */
+  nameFolder: boolean
+  onLeaveFolder: () => void
+  onRenameFolder: (id: string, name: string) => void
+  /** Cards can be dragged (not while searching or filtering). */
+  canDrag: boolean
+  actions: GridActions
   totalCount: number
+  trashCount: number
   query: string
   onQuery: (q: string) => void
+  tags: { name: string; count: number }[]
+  colors: ColorId[]
+  filter: Filter
+  onFilter: (f: Filter) => void
   hiddenIds: string[]
   settings: Settings
   searchRef: RefObject<HTMLInputElement | null>
   fabRef: RefObject<HTMLButtonElement | null>
-  onOpen: (id: string) => void
   onNew: () => void
-  onDelete: (id: string) => void
+  onOpenTrash: () => void
   onOpenSettings: () => void
-  onToggleOnTop: () => void
+  onSettings: (patch: Partial<Settings>) => void
 }
+
+const VIEW_ICONS = { grid: GridIcon, list: ListIcon, compact: CompactIcon }
 
 export function Home(props: HomeProps) {
   const { t } = useI18n()
-  const { notes, query, settings } = props
-  const searching = query.trim() !== ''
+  const { items, query, settings, filter, folder } = props
+  const filtering = filter.tags.length + filter.colors.length > 0
+  const searching = query.trim() !== '' || filtering
+  const ViewIcon = VIEW_ICONS[settings.view]
 
   return (
     <div className="home">
@@ -41,10 +75,13 @@ export function Home(props: HomeProps) {
           </motion.span>
         </div>
         <div className="titlebar-actions">
-          <IconButton label={t.alwaysOnTop} active={settings.alwaysOnTop} onClick={props.onToggleOnTop}>
+          <IconButton label={t.alwaysOnTop} active={settings.alwaysOnTop} onClick={() => props.onSettings({ alwaysOnTop: !settings.alwaysOnTop })}>
             <StackIcon />
           </IconButton>
-          <IconButton label={`${t.settings}`} onClick={props.onOpenSettings}>
+          <IconButton label={props.trashCount ? `${t.trash} (${props.trashCount})` : t.trash} onClick={props.onOpenTrash}>
+            <TrashIcon />
+          </IconButton>
+          <IconButton label={t.settings} onClick={props.onOpenSettings}>
             <GearIcon />
           </IconButton>
         </div>
@@ -88,32 +125,65 @@ export function Home(props: HomeProps) {
             )}
           </AnimatePresence>
         </label>
-        <IconButton label={`${t.sort} — ${t.comingSoon}`} disabled>
-          <SortIcon />
-        </IconButton>
-        <IconButton label={`${t.view} — ${t.comingSoon}`} disabled>
-          <GridIcon />
-        </IconButton>
+        <MenuButton<SortMode>
+          label={t.sort}
+          icon={<SortIcon />}
+          value={settings.sort}
+          onChange={(sort) => props.onSettings({ sort })}
+          options={[
+            { value: 'updated', label: t.sortUpdated },
+            { value: 'created', label: t.sortCreated },
+            { value: 'az', label: t.sortAZ },
+            { value: 'za', label: t.sortZA },
+            { value: 'manual', label: t.sortManual }
+          ]}
+        />
+        <MenuButton<ViewMode>
+          label={t.view}
+          icon={<ViewIcon />}
+          value={settings.view}
+          onChange={(view) => props.onSettings({ view })}
+          options={[
+            { value: 'grid', label: t.viewGrid, icon: <GridIcon size={16} /> },
+            { value: 'list', label: t.viewList, icon: <ListIcon size={16} /> },
+            { value: 'compact', label: t.viewCompact, icon: <CompactIcon size={16} /> }
+          ]}
+        />
       </div>
 
+      <AnimatePresence initial={false}>
+        {folder && (
+          <FolderHeading
+            key={folder.id}
+            folder={folder}
+            autoName={props.nameFolder}
+            onBack={props.onLeaveFolder}
+            onRename={(name) => props.onRenameFolder(folder.id, name)}
+          />
+        )}
+      </AnimatePresence>
+
+      <FilterBar tags={props.tags} colors={props.colors} filter={filter} onChange={props.onFilter} />
+
       <main className="scroll-area">
-        {notes.length === 0 ? (
-          <EmptyState searching={searching} query={query} />
+        {items.length === 0 ? (
+          <EmptyState
+            icon={searching ? <SearchIcon size={34} /> : folder ? <FolderIcon size={34} /> : <NoteIcon size={36} />}
+            title={query.trim() ? t.noResults(query.trim()) : filtering ? t.noFilterResults : folder ? t.folderEmpty : t.emptyTitle}
+            body={searching ? undefined : folder ? t.folderEmptyBody : t.emptyBody}
+          />
         ) : (
-          <motion.div className="note-grid" layout transition={spring}>
-            <AnimatePresence mode="popLayout" initial={false}>
-              {notes.map((n) => (
-                <NoteCard
-                  key={n.id}
-                  note={n}
-                  hidden={props.hiddenIds.includes(n.id)}
-                  defaultFont={settings.fontFamily}
-                  onOpen={() => props.onOpen(n.id)}
-                  onDelete={() => props.onDelete(n.id)}
-                />
-              ))}
-            </AnimatePresence>
-          </motion.div>
+          <NoteGrid
+            key={folder?.id ?? 'home'}
+            items={items}
+            folders={props.folders}
+            insideFolder={folder !== null}
+            query={query}
+            settings={settings}
+            hiddenIds={props.hiddenIds}
+            canDrag={props.canDrag}
+            actions={props.actions}
+          />
         )}
       </main>
 
@@ -136,70 +206,12 @@ export function Home(props: HomeProps) {
   )
 }
 
-function EmptyState({ searching, query }: { searching: boolean; query: string }) {
-  const { t } = useI18n()
+export function EmptyState({ icon, title, body }: { icon: React.ReactNode; title: string; body?: string }) {
   return (
     <motion.div className="empty-state" initial={{ opacity: 0, y: 16, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring}>
-      <div className="empty-icon">{searching ? <SearchIcon size={34} /> : <NoteIcon size={36} />}</div>
-      <h2>{searching ? t.noResults(query.trim()) : t.emptyTitle}</h2>
-      {!searching && <p>{t.emptyBody}</p>}
+      <div className="empty-icon">{icon}</div>
+      <h2>{title}</h2>
+      {body && <p>{body}</p>}
     </motion.div>
   )
 }
-
-interface CardProps {
-  note: Note
-  hidden: boolean
-  defaultFont: Settings['fontFamily']
-  onOpen: () => void
-  onDelete: () => void
-}
-
-const NoteCard = forwardRef<HTMLDivElement, CardProps>(function NoteCard({ note, hidden, defaultFont, onOpen, onDelete }, ref) {
-  const { t, lang } = useI18n()
-  const { title, preview } = cardText(note, t)
-  return (
-    <motion.div
-      ref={ref}
-      layout
-      data-note-id={note.id}
-      className="note-card glass-card"
-      style={{ visibility: hidden ? 'hidden' : 'visible' }}
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onOpen()
-        }
-      }}
-      initial={{ opacity: 0, scale: 0.8, y: 20 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.8, filter: 'blur(6px)', transition: { duration: 0.22 } }}
-      whileHover={{ y: -3 }}
-      whileTap={{ scale: 0.97 }}
-      transition={spring}
-    >
-      <h3 className="card-title">{title}</h3>
-      <p className="card-preview" style={{ fontFamily: fontCss(note.fontFamily ?? defaultFont) }}>
-        {preview || <span className="muted">{t.noContent}</span>}
-      </p>
-      <div className="card-footer">
-        <span className="card-date">{formatDate(note.updatedAt, lang, t)}</span>
-        <button
-          type="button"
-          className="card-delete"
-          aria-label={t.deleteNote}
-          title={t.deleteNote}
-          onClick={(e) => {
-            e.stopPropagation()
-            onDelete()
-          }}
-        >
-          <TrashIcon size={15} />
-        </button>
-      </div>
-    </motion.div>
-  )
-})

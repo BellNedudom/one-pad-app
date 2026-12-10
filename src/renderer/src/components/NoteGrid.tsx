@@ -1,0 +1,295 @@
+// The cards on the overview: notes and folders, dragging, and the right-click menu.
+import { AnimatePresence, motion } from 'motion/react'
+import { forwardRef, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import type { Folder, Note, Settings } from '../../../shared/types'
+import { fontCss } from '../lib/fonts'
+import { useI18n } from '../lib/i18n'
+import type { Item } from '../lib/library'
+import { spring } from '../lib/motion'
+import { cardText, formatDate } from '../lib/text'
+import { useCardDrag } from '../lib/useCardDrag'
+import { ContextMenu, type MenuEntry } from './ContextMenu'
+import { FolderIcon, PinIcon, TrashIcon } from './Icons'
+
+/** With more cards than this, cards stop animating around each other so scrolling stays smooth. */
+const ANIMATE_UP_TO = 120
+/** Cards are added to the page in steps of this size while scrolling, so thousands of notes open instantly. */
+const PAGE = 90
+
+export interface GridActions {
+  open: (id: string) => void
+  openFolder: (id: string, rename?: boolean) => void
+  ungroup: (id: string) => void
+  trash: (id: string) => void
+  togglePin: (note: Note) => void
+  reorder: (ids: string[]) => void
+  /** Puts a note on top of another note (makes a folder) or into a folder. */
+  combine: (noteId: string, targetId: string) => void
+  moveToFolder: (noteId: string, folderId: string | null) => void
+  moveToNewFolder: (noteId: string) => void
+}
+
+export function NoteGrid({
+  items,
+  folders,
+  insideFolder,
+  query,
+  settings,
+  hiddenIds,
+  canDrag,
+  actions
+}: {
+  items: Item[]
+  folders: Folder[]
+  insideFolder: boolean
+  query: string
+  settings: Settings
+  hiddenIds: string[]
+  canDrag: boolean
+  actions: GridActions
+}) {
+  const { t } = useI18n()
+  const [menu, setMenu] = useState<{ x: number; y: number; item: Item } | null>(null)
+  const { drag, ghostRef, onPointerDown, onClickCapture } = useCardDrag({
+    items,
+    enabled: canDrag,
+    canCombine: !insideFolder,
+    axis: settings.view === 'list' ? 'y' : 'x',
+    onReorder: actions.reorder,
+    onCombine: actions.combine,
+    onMoveOut: (id) => actions.moveToFolder(id, null)
+  })
+
+  const [limit, setLimit] = useState(PAGE)
+  // A new search starts at the top again.
+  const [lastQuery, setLastQuery] = useState(query)
+  if (query !== lastQuery) {
+    setLastQuery(query)
+    setLimit(PAGE)
+  }
+  const end = useRef<HTMLDivElement>(null)
+  const hasMore = items.length > limit
+  useEffect(() => {
+    if (!hasMore || !end.current) return
+    const observer = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && setLimit((l) => l + PAGE), {
+      root: end.current.closest('.scroll-area'),
+      rootMargin: '900px'
+    })
+    observer.observe(end.current)
+    return () => observer.disconnect()
+  }, [hasMore, limit])
+
+  const many = items.length > ANIMATE_UP_TO
+  // Going from a huge list to a few results: drop the old cards at once instead of animating hundreds away.
+  const lastCount = useRef(0)
+  const heavy = many || lastCount.current > ANIMATE_UP_TO
+  useEffect(() => {
+    lastCount.current = items.length
+  }, [items.length])
+  const byId = new Map(items.map((i) => [i.id, i]))
+  const shown = drag ? drag.order.flatMap((id) => byId.get(id) ?? []) : items
+
+  const entries = (item: Item): MenuEntry[] => {
+    if (item.kind === 'folder') {
+      return [
+        { label: t.openItem, onClick: () => actions.openFolder(item.id) },
+        { label: t.rename, onClick: () => actions.openFolder(item.id, true) },
+        { label: t.ungroup, onClick: () => actions.ungroup(item.id) }
+      ]
+    }
+    const { note } = item
+    const inFolder = folders.some((f) => f.id === note.folderId)
+    return [
+      { label: t.openItem, onClick: () => actions.open(note.id) },
+      { label: note.pinned ? t.unpin : t.pin, onClick: () => actions.togglePin(note) },
+      {
+        label: t.moveToFolder,
+        children: [
+          ...folders
+            .filter((f) => f.id !== note.folderId)
+            .map((f) => ({ label: f.name || t.folder, onClick: () => actions.moveToFolder(note.id, f.id) })),
+          { label: `+ ${t.newFolder}`, onClick: () => actions.moveToNewFolder(note.id) }
+        ]
+      },
+      ...(inFolder ? [{ label: t.removeFromFolder, onClick: () => actions.moveToFolder(note.id, null) }] : []),
+      { label: t.deleteNote, danger: true, onClick: () => actions.trash(note.id) }
+    ]
+  }
+
+  const content = (item: Item) =>
+    item.kind === 'note' ? (
+      <NoteContent
+        note={item.note}
+        defaultFont={settings.fontFamily}
+        onTrash={() => actions.trash(item.id)}
+        onTogglePin={() => actions.togglePin(item.note)}
+      />
+    ) : (
+      <FolderContent folder={item.folder} notes={item.notes} />
+    )
+
+  return (
+    <>
+      <div className={`note-grid view-${settings.view} ${many ? 'many' : ''}`} onClickCapture={onClickCapture}>
+        <AnimatePresence mode={heavy ? 'sync' : 'popLayout'} initial={false}>
+          {shown.slice(0, limit).map((item) => (
+            <CardShell
+              key={item.id}
+              item={item}
+              animateLayout={!many}
+              hidden={hiddenIds.includes(item.id)}
+              dragging={drag?.item.id === item.id}
+              target={drag?.combineId === item.id}
+              onPointerDown={(e) => onPointerDown(e, item)}
+              onMenu={(x, y) => setMenu({ x, y, item })}
+              onOpen={() => (item.kind === 'note' ? actions.open(item.id) : actions.openFolder(item.id))}
+            >
+              {content(item)}
+            </CardShell>
+          ))}
+        </AnimatePresence>
+      </div>
+      {hasMore && <div ref={end} className="grid-end" />}
+      {canDrag && !insideFolder && items.length > 1 && <p className="drag-hint">{t.dragHint}</p>}
+
+      {drag &&
+        createPortal(
+          <div
+            ref={ghostRef}
+            className={`drag-ghost note-grid view-${settings.view} ${drag.combineId || drag.overOut ? 'shrink' : ''}`}
+            style={{ width: drag.width, height: drag.height }}
+          >
+            <div className={cardClass(drag.item)}>{content(drag.item)}</div>
+          </div>,
+          document.body
+        )}
+      <ContextMenu at={menu} entries={menu ? entries(menu.item) : []} onClose={() => setMenu(null)} />
+    </>
+  )
+}
+
+const cardClass = (item: Item) =>
+  item.kind === 'note'
+    ? `note-card glass-card ${item.note.color ? `tinted c-${item.note.color}` : ''} ${item.note.pinned ? 'pinned' : ''}`
+    : 'note-card glass-card folder-card'
+
+interface ShellProps {
+  item: Item
+  animateLayout: boolean
+  hidden: boolean
+  dragging: boolean
+  target: boolean
+  onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void
+  onMenu: (x: number, y: number) => void
+  onOpen: () => void
+  children: ReactNode
+}
+
+/** The animated, focusable frame every card shares. */
+const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
+  { item, animateLayout, hidden, dragging, target, onPointerDown, onMenu, onOpen, children },
+  ref
+) {
+  return (
+    <motion.div
+      ref={ref}
+      layout={animateLayout ? 'position' : false}
+      data-item-id={item.id}
+      data-note-id={item.kind === 'note' ? item.id : undefined}
+      className={`${cardClass(item)} ${dragging ? 'drag-source' : ''} ${target ? 'drag-target' : ''}`}
+      style={{ visibility: hidden ? 'hidden' : 'visible' }}
+      role="button"
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onClick={onOpen}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onMenu(e.clientX, e.clientY)
+      }}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          onOpen()
+        }
+      }}
+      initial={{ opacity: 0, scale: 0.8, y: 20 }}
+      animate={{ opacity: dragging ? 0.3 : 1, scale: target ? 1.06 : 1, y: 0 }}
+      exit={animateLayout ? { opacity: 0, scale: 0.8, transition: { duration: 0.2 } } : undefined}
+      whileHover={dragging ? undefined : { y: -3 }}
+      whileTap={dragging ? undefined : { scale: 0.97 }}
+      transition={spring}
+    >
+      {children}
+    </motion.div>
+  )
+})
+
+function NoteContent({
+  note,
+  defaultFont,
+  onTrash,
+  onTogglePin
+}: {
+  note: Note
+  defaultFont: Settings['fontFamily']
+  onTrash: () => void
+  onTogglePin: () => void
+}) {
+  const { t, lang } = useI18n()
+  const { title, preview } = cardText(note, t)
+  const pinLabel = note.pinned ? t.unpin : t.pin
+  return (
+    <>
+      <h3 className="card-title">{title}</h3>
+      <p className="card-preview" style={{ fontFamily: fontCss(note.fontFamily ?? defaultFont) }}>
+        {preview || <span className="muted">{t.noContent}</span>}
+      </p>
+      {note.tags.length > 0 && (
+        <div className="card-tags">
+          {note.tags.map((tag) => (
+            <span key={tag} className="tag small">
+              {tag}
+            </span>
+          ))}
+        </div>
+      )}
+      <span className="card-date">{formatDate(note.updatedAt, lang, t)}</span>
+      <div className="card-actions" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className={`card-btn pin ${note.pinned ? 'on' : ''}`}
+          aria-label={pinLabel}
+          title={pinLabel}
+          aria-pressed={note.pinned}
+          onClick={onTogglePin}
+        >
+          <PinIcon size={15} />
+        </button>
+        <button type="button" className="card-btn danger" aria-label={t.deleteNote} title={t.deleteNote} onClick={onTrash}>
+          <TrashIcon size={15} />
+        </button>
+      </div>
+    </>
+  )
+}
+
+function FolderContent({ folder, notes }: { folder: Folder; notes: Note[] }) {
+  const { t } = useI18n()
+  return (
+    <>
+      <div className="folder-minis" aria-hidden="true">
+        {notes.slice(0, 4).map((n) => (
+          <span key={n.id} className={`folder-mini ${n.color ? `c-${n.color} tinted` : ''}`}>
+            {cardText(n, t).title}
+          </span>
+        ))}
+      </div>
+      <h3 className="card-title">
+        <FolderIcon size={16} />
+        <span>{folder.name || t.folder}</span>
+      </h3>
+      <span className="card-date">{t.notesCount(notes.length)}</span>
+    </>
+  )
+}

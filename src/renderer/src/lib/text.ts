@@ -1,5 +1,5 @@
 // Text helpers: Thai-aware counting, searching, previews and dates.
-import type { Language, Note } from '../../../shared/types'
+import type { Language, Note, SortMode } from '../../../shared/types'
 import type { Strings } from './i18n'
 
 // Intl.Segmenter knows where Thai words end, even though Thai has no spaces between words.
@@ -34,6 +34,7 @@ export function normalizeForSearch(text: string): string {
 export function noteMatches(note: Note, query: string): boolean {
   const q = normalizeForSearch(query.trim())
   if (!q) return true
+  if (note.tags.some((tag) => normalizeForSearch('#' + tag).includes(q))) return true
   return normalizeForSearch(note.title).includes(q) || normalizeForSearch(note.content).includes(q)
 }
 
@@ -49,6 +50,22 @@ export function cardText(note: Note, t: Strings): { title: string; preview: stri
     title: lines[firstIdx].slice(0, 200),
     preview: lines.slice(firstIdx + 1).filter(Boolean).join(' ').slice(0, 400)
   }
+}
+
+// Thai dictionary order (เ แ โ ใ ไ are sorted by the consonant after them), then A–Z; "2" before "10".
+const collator = new Intl.Collator(['th', 'en'], { numeric: true, sensitivity: 'base' })
+
+/** Pinned notes always come first. */
+export function sortNotes(notes: Note[], mode: Exclude<SortMode, 'manual'>, t: Strings): Note[] {
+  const titles = new Map(notes.map((n) => [n.id, cardText(n, t).title]))
+  const byTitle = (a: Note, b: Note) => collator.compare(titles.get(a.id)!, titles.get(b.id)!)
+  const compare = {
+    updated: (a: Note, b: Note) => b.updatedAt - a.updatedAt,
+    created: (a: Note, b: Note) => b.createdAt - a.createdAt,
+    az: byTitle,
+    za: (a: Note, b: Note) => byTitle(b, a)
+  }[mode]
+  return notes.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || compare(a, b) || b.updatedAt - a.updatedAt)
 }
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
@@ -67,6 +84,13 @@ export function formatDate(ms: number, lang: Language, t: Strings): string {
     month: 'short',
     year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric'
   })
+}
+
+/** Like formatDate, but always with the time. */
+export function formatDateTime(ms: number, lang: Language, t: Strings): string {
+  const day = formatDate(ms, lang, t)
+  const time = new Date(ms).toLocaleTimeString(lang === 'th' ? 'th-TH' : 'en-US', { hour: '2-digit', minute: '2-digit' })
+  return day.endsWith(time) ? day : `${day} ${time}`
 }
 
 export const newId = () => crypto.randomUUID()

@@ -107,6 +107,31 @@ export const FolderIcon = (p: P) => (
     <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.2H18a2.5 2.5 0 0 1 2.5 2.5v7.8A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5z" />
   </Svg>
 )
+export const PinIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 4h6l-.8 6.2 3.3 3.3v1.5h-11v-1.5l3.3-3.3zM12 15v5.5" />
+  </Svg>
+)
+export const ListIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01M9 6.5h11M9 12h11M9 17.5h11" />
+  </Svg>
+)
+export const CompactIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4.5 5.5h6M4.5 10h6M4.5 14.5h6M4.5 19h6M13.5 5.5h6M13.5 10h6M13.5 14.5h6M13.5 19h6" />
+  </Svg>
+)
+export const ClockIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4.5v4h4M12 8v4.3l2.8 1.7" />
+  </Svg>
+)
+export const RestoreIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 8 4.5 12.5 9 17M5 12.5h9.5a5 5 0 0 0 0-10H12" />
+  </Svg>
+)
 export const MinusIcon = (p: P) => (
   <Svg {...p} strokeWidth={2.2}>
     <path d="M5 12h14" />

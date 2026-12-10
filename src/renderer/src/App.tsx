@@ -2,18 +2,21 @@
 // handles keyboard shortcuts and the "close window" flow.
 import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import type { AppInfo, MenuCommand, Note, Settings } from '../../shared/types'
-import { Dialog } from './components/Dialog'
+import { COLOR_IDS } from '../../shared/types'
+import type { AppInfo, Folder, Library, MenuCommand, Note, NoteMeta, SaveOptions, Settings } from '../../shared/types'
 import { Editor, type EditorHandle } from './components/Editor'
 import { Home } from './components/Home'
-import { TrashIcon } from './components/Icons'
+import { NO_FILTER, type Filter } from './components/Labels'
 import { SettingsSheet } from './components/SettingsSheet'
-import { handleEscape } from './lib/escape'
+import { Toast, useToast } from './components/Toast'
+import { TrashView } from './components/TrashView'
+import { handleEscape, useEscape } from './lib/escape'
 import { fontCss } from './lib/fonts'
 import { I18nContext, STRINGS } from './lib/i18n'
+import { buildItems, suggestFolderName } from './lib/library'
 import { softSpring, spring } from './lib/motion'
 import { isMac, isWin, modKey } from './lib/platform'
-import { newId, noteMatches } from './lib/text'
+import { newId, noteMatches, sortNotes } from './lib/text'
 
 const api = window.onepad
 
@@ -65,12 +68,18 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [notes, setNotes] = useState<Note[]>([])
+  const [library, setLibrary] = useState<Library>({ folders: [], order: [] })
+  /** The folder being shown, and whether to start by naming it. */
+  const [place, setPlace] = useState<{ folderId: string | null; naming: boolean }>({ folderId: null, naming: false })
   const [open, setOpen] = useState<OpenState | null>(null)
   const [exitTarget, setExitTarget] = useState<Origin | null>(null)
   const [closingIds, setClosingIds] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [filter, setFilter] = useState<Filter>(NO_FILTER)
+  const { toast, show: showToast, hide: hideToast } = useToast()
+  const t = STRINGS[settings?.language ?? 'th']
 
   const editors = useRef(new Map<string, EditorHandle>())
   const openRef = useRef(open)
@@ -83,7 +92,8 @@ export default function App() {
 
   // ----- load -----
   useEffect(() => {
-    Promise.all([api.getSettings(), api.listNotes(), api.getInfo()]).then(([s, n, i]) => {
+    Promise.all([api.getSettings(), api.listNotes(), api.getInfo(), api.getLibrary()]).then(([s, n, i, l]) => {
+      setLibrary(l)
       setSettings(s)
       setNotes(n)
       setInfo(i)
@@ -110,8 +120,7 @@ export default function App() {
   }, [])
 
   // ----- notes on disk -----
-  const persist = useCallback(async (note: Note) => {
-    await api.saveNote(note)
+  const putNote = useCallback((note: Note) => {
     setNotes((prev) => {
       const i = prev.findIndex((n) => n.id === note.id)
       if (i < 0) return [note, ...prev]
@@ -121,16 +130,96 @@ export default function App() {
     })
   }, [])
 
+  const persist = useCallback(
+    async (note: Note, options?: SaveOptions) => putNote(await api.saveNote(note, options)),
+    [putNote]
+  )
+  const updateMeta = useCallback(
+    async (id: string, patch: Partial<NoteMeta>) => putNote(await api.updateMeta(id, patch)),
+    [putNote]
+  )
+
   const remove = useCallback(async (id: string) => {
     await api.deleteNote(id)
     setNotes((prev) => prev.filter((n) => n.id !== id))
   }, [])
 
+  /** Runs an action and tells the user if it failed. */
+  const attempt = (job: Promise<unknown>) => job.catch((e) => (console.error(e), showToast({ text: t.actionFailed })))
+
+  const restore = (id: string) => attempt(updateMeta(id, { deletedAt: null }).then(() => showToast({ text: t.restored })))
+  const trash = (id: string) =>
+    attempt(
+      updateMeta(id, { deletedAt: Date.now() }).then(() =>
+        showToast({ text: t.movedToTrash, action: { label: t.undoAction, onClick: () => void attempt(updateMeta(id, { deletedAt: null })) } })
+      )
+    )
+
+  // ----- folders & manual order -----
+  const libraryRef = useRef(library)
+  libraryRef.current = library
+  const changeLibrary = (change: (l: Library) => Library) => {
+    const next = change(libraryRef.current)
+    libraryRef.current = next
+    setLibrary(next)
+    return attempt(api.saveLibrary(next))
+  }
+  const folder = library.folders.find((f) => f.id === place.folderId) ?? null
+  const leaveFolder = () => setPlace({ folderId: null, naming: false })
+  const openFolder = (id: string, naming = false) => setPlace({ folderId: id, naming })
+
+  const removeFolder = (id: string) =>
+    changeLibrary((l) => ({ folders: l.folders.filter((f) => f.id !== id), order: l.order.filter((x) => x !== id) }))
+
+  const moveToFolder = async (noteId: string, folderId: string | null) => {
+    const from = notesRef.current.find((n) => n.id === noteId)?.folderId
+    await attempt(updateMeta(noteId, { folderId }))
+    // Like on a phone: a folder disappears when its last note is taken out.
+    if (from && from !== folderId && !notesRef.current.some((n) => n.id !== noteId && n.folderId === from && n.deletedAt === null)) {
+      await removeFolder(from)
+      if (place.folderId === from) leaveFolder()
+    }
+  }
+
+  const createFolder = async (name: string, noteIds: string[], inPlaceOf?: string) => {
+    const created: Folder = { id: newId(), name, createdAt: Date.now() }
+    await changeLibrary((l) => {
+      const at = inPlaceOf ? l.order.indexOf(inPlaceOf) : -1
+      const order = l.order.slice()
+      if (at >= 0) order.splice(at, 0, created.id)
+      return { folders: [...l.folders, created], order }
+    })
+    for (const id of noteIds) await moveToFolder(id, created.id)
+    openFolder(created.id, true)
+  }
+
+  const combine = async (noteId: string, targetId: string) => {
+    if (libraryRef.current.folders.some((f) => f.id === targetId)) return moveToFolder(noteId, targetId)
+    const dragged = notesRef.current.find((n) => n.id === noteId)
+    const target = notesRef.current.find((n) => n.id === targetId)
+    if (dragged && target) await createFolder(suggestFolderName(target, dragged, t), [targetId, noteId], targetId)
+  }
+
+  const ungroup = async (id: string) => {
+    for (const n of notesRef.current.filter((n) => n.folderId === id)) await attempt(updateMeta(n.id, { folderId: null }))
+    await removeFolder(id)
+  }
+
+  const reorder = (ids: string[]) => {
+    // The first drag keeps everything else exactly where the current sorting had it.
+    const current = (l: Library) => (settings && settings.sort !== 'manual' ? [...l.folders, ...sortNotes(liveNotes, settings.sort, t)].map((x) => x.id) : l.order)
+    void changeLibrary((l) => ({ ...l, order: [...new Set([...ids, ...current(l)])] }))
+    if (settings?.sort !== 'manual') {
+      updateSettings({ sort: 'manual' })
+      showToast({ text: t.switchedToManual })
+    }
+  }
+
   // ----- open / close the editor -----
   const fabOrigin = () => rectOf(fabRef.current, 28)
 
   const openNote = (id: string) => {
-    if (openRef.current) return
+    if (openRef.current || trashOpen) return
     const note = notesRef.current.find((n) => n.id === id)
     if (!note) return
     setOpen({ note, isNew: false, origin: rectOf(document.querySelector(`[data-note-id="${id}"]`), 22) })
@@ -141,7 +230,7 @@ export default function App() {
     const cur = openRef.current
     if (!cur) return
     const id = cur.note.id
-    const stillExists = notesRef.current.some((n) => n.id === id)
+    const stillExists = notesRef.current.some((n) => n.id === id && n.deletedAt === null)
     let to: Origin | null = null
     if (target === 'card') {
       to = stillExists ? rectOf(document.querySelector(`[data-note-id="${id}"]`), 22) : fabOrigin()
@@ -168,6 +257,7 @@ export default function App() {
 
   const newNote = async () => {
     if (openRef.current && !(await leaveEditor())) return
+    setTrashOpen(false)
     const now = Date.now()
     const note: Note = {
       id: newId(),
@@ -177,7 +267,12 @@ export default function App() {
       updatedAt: now,
       fontFamily: null,
       fontSize: null,
-      autoSave: null
+      autoSave: null,
+      pinned: false,
+      color: null,
+      tags: [],
+      folderId: folder?.id ?? null,
+      deletedAt: null
     }
     setOpen({ note, isNew: true, origin: fabOrigin() })
   }
@@ -202,6 +297,7 @@ export default function App() {
         break
       case 'find':
         if (openRef.current && !(await leaveEditor())) return
+        setTrashOpen(false)
         setTimeout(() => {
           searchRef.current?.focus()
           searchRef.current?.select()
@@ -212,6 +308,9 @@ export default function App() {
         break
     }
   }
+  // Esc on the overview leaves the folder (dialogs and the editor sit on top and go first).
+  useEscape(leaveFolder, folder !== null && !open && !trashOpen)
+
   const commandRef = useRef(runCommand)
   commandRef.current = runCommand
   const leaveRef = useRef(leaveEditor)
@@ -248,43 +347,101 @@ export default function App() {
   // ----- derived -----
   // Filtering waits for a quiet moment while typing, so the search box never lags.
   const deferredQuery = useDeferredValue(query)
-  const visibleNotes = useMemo(
-    () => notes.filter((n) => noteMatches(n, deferredQuery)).sort((a, b) => b.updatedAt - a.updatedAt),
-    [notes, deferredQuery]
+  const liveNotes = useMemo(() => notes.filter((n) => n.deletedAt === null), [notes])
+  const trashedNotes = useMemo(() => notes.filter((n) => n.deletedAt !== null).sort((a, b) => b.deletedAt! - a.deletedAt!), [notes])
+  const allTags = useMemo(() => [...new Set(liveNotes.flatMap((n) => n.tags))].sort((a, b) => a.localeCompare(b, 'th')), [liveNotes])
+  const folderId = folder?.id ?? null
+  // Inside a folder, search and filters only look at that folder.
+  const notesHere = useMemo(() => (folderId ? liveNotes.filter((n) => n.folderId === folderId) : liveNotes), [liveNotes, folderId])
+  const tagCounts = useMemo(
+    () => allTags.map((name) => ({ name, count: notesHere.filter((n) => n.tags.includes(name)).length })).filter((x) => x.count > 0),
+    [allTags, notesHere]
   )
+  const usedColors = useMemo(() => COLOR_IDS.filter((c) => notesHere.some((n) => n.color === c)), [notesHere])
+  // A tag or colour that no note uses any more silently drops out of the filter.
+  const activeFilter = useMemo<Filter>(
+    () => ({ tags: filter.tags.filter((x) => tagCounts.some((c) => c.name === x)), colors: filter.colors.filter((c) => usedColors.includes(c)) }),
+    [filter, tagCounts, usedColors]
+  )
+  const sortMode = settings?.sort ?? 'updated'
+  const searching = deferredQuery.trim() !== '' || activeFilter.tags.length + activeFilter.colors.length > 0
+  const items = useMemo(() => {
+    const { tags, colors } = activeFilter
+    const matching = notesHere.filter(
+      (n) =>
+        tags.every((x) => n.tags.includes(x)) &&
+        (colors.length === 0 || (n.color !== null && colors.includes(n.color))) &&
+        noteMatches(n, deferredQuery)
+    )
+    return buildItems(matching, library, folderId, sortMode, t, searching)
+  }, [notesHere, activeFilter, deferredQuery, sortMode, t, library, folderId, searching])
   const hiddenIds = useMemo(() => (open ? [...closingIds, open.note.id] : closingIds), [open, closingIds])
 
   if (!settings) return <div className="boot" />
   const lang = settings.language
 
   return (
-    <I18nContext.Provider value={{ t: STRINGS[lang], lang }}>
+    <I18nContext.Provider value={{ t, lang }}>
       <MotionConfig reducedMotion="user">
         <div className="app">
           <div className="ambient" aria-hidden="true" />
 
           <motion.div
             className="home-layer"
-            animate={open ? { scale: 0.985, opacity: 0.25 } : { scale: 1, opacity: 1 }}
+            animate={open || trashOpen ? { scale: 0.985, opacity: 0.25 } : { scale: 1, opacity: 1 }}
             transition={spring}
-            inert={open ? true : undefined}
+            inert={open || trashOpen ? true : undefined}
           >
             <Home
-              notes={visibleNotes}
-              totalCount={notes.length}
+              items={items}
+              folders={library.folders}
+              folder={folder}
+              nameFolder={place.naming}
+              onLeaveFolder={leaveFolder}
+              onRenameFolder={(id, name) =>
+                void changeLibrary((l) => ({ ...l, folders: l.folders.map((f) => (f.id === id ? { ...f, name } : f)) }))
+              }
+              canDrag={!searching}
+              actions={{
+                open: openNote,
+                openFolder,
+                ungroup: (id) => void ungroup(id),
+                trash: (id) => void trash(id),
+                togglePin: (n) => void attempt(updateMeta(n.id, { pinned: !n.pinned })),
+                reorder,
+                combine: (a, b) => void combine(a, b),
+                moveToFolder: (id, to) => void moveToFolder(id, to),
+                moveToNewFolder: (id) => void createFolder(t.newFolder, [id])
+              }}
+              totalCount={liveNotes.length}
+              trashCount={trashedNotes.length}
               query={query}
               onQuery={setQuery}
+              tags={tagCounts}
+              colors={usedColors}
+              filter={activeFilter}
+              onFilter={setFilter}
               hiddenIds={hiddenIds}
               settings={settings}
               searchRef={searchRef}
               fabRef={fabRef}
-              onOpen={openNote}
               onNew={() => void newNote()}
-              onDelete={setPendingDelete}
+              onOpenTrash={() => setTrashOpen(true)}
               onOpenSettings={() => setSettingsOpen(true)}
-              onToggleOnTop={() => updateSettings({ alwaysOnTop: !settings.alwaysOnTop })}
+              onSettings={updateSettings}
             />
           </motion.div>
+
+          <AnimatePresence>
+            {trashOpen && (
+              <TrashView
+                notes={trashedNotes}
+                onRestore={(id) => void restore(id)}
+                onDeleteForever={(ids) => void attempt(Promise.all(ids.map(remove)))}
+                onClose={() => setTrashOpen(false)}
+              />
+            )}
+          </AnimatePresence>
 
           <AnimatePresence custom={exitTarget} onExitComplete={() => setClosingIds([])}>
             {open && (
@@ -305,10 +462,17 @@ export default function App() {
                   note={open.note}
                   isNew={open.isNew}
                   settings={settings}
+                  allTags={allTags}
                   onPersist={persist}
+                  onMeta={updateMeta}
+                  onToast={(text) => showToast({ text })}
                   onRemove={remove}
                   onBack={() => void leaveEditor()}
-                  onDeleted={() => finishClose('fade')}
+                  onTrash={(id) => {
+                    finishClose('fade')
+                    void trash(id)
+                  }}
+                  onDiscard={() => finishClose('fade')}
                 />
               </motion.div>
             )}
@@ -322,25 +486,7 @@ export default function App() {
             onClose={() => setSettingsOpen(false)}
           />
 
-          <Dialog
-            open={pendingDelete !== null}
-            title={STRINGS[lang].deleteTitle}
-            body={STRINGS[lang].deleteBody}
-            icon={<TrashIcon size={26} />}
-            onDismiss={() => setPendingDelete(null)}
-            actions={[
-              { label: STRINGS[lang].cancel, onClick: () => setPendingDelete(null) },
-              {
-                label: STRINGS[lang].delete,
-                kind: 'danger',
-                onClick: () => {
-                  const id = pendingDelete
-                  setPendingDelete(null)
-                  if (id) void remove(id)
-                }
-              }
-            ]}
-          />
+          <Toast toast={toast} onHide={hideToast} />
         </div>
       </MotionConfig>
     </I18nContext.Provider>

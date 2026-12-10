@@ -13,7 +13,7 @@ import {
   useState
 } from 'react'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../../../shared/types'
-import type { FontId, Note, Settings } from '../../../shared/types'
+import type { FontId, Note, NoteMeta, NoteVersion, SaveOptions, Settings } from '../../../shared/types'
 import { useEscape } from '../lib/escape'
 import { FONTS, fontCss, fontLabel } from '../lib/fonts'
 import { History, type Snapshot } from '../lib/history'
@@ -23,7 +23,10 @@ import { isMac, modKey, shortcut } from '../lib/platform'
 import { countChars, countWords, formatDate, isNoteEmpty } from '../lib/text'
 import { IconButton, Segmented, Stepper } from './Controls'
 import { Dialog } from './Dialog'
-import { CheckIcon, ChevronLeftIcon, RedoIcon, TextFormatIcon, TrashIcon, UndoIcon } from './Icons'
+import { HistorySheet } from './HistorySheet'
+import { CheckIcon, ChevronLeftIcon, ClockIcon, PinIcon, RedoIcon, TextFormatIcon, TrashIcon, UndoIcon } from './Icons'
+import { ColorPicker, TagEditor } from './Labels'
+import { useOutsideClick } from './Menu'
 
 export interface EditorHandle {
   /** Saves or discards as needed before leaving. Resolves to false if the user cancelled. */
@@ -33,22 +36,35 @@ export interface EditorHandle {
   redo(): void
 }
 
-interface Prefs {
-  fontFamily: FontId | null
-  fontSize: number | null
-  autoSave: boolean | null
-}
+/** Everything about the open note except its text. */
+type Prefs = Omit<NoteMeta, 'deletedAt' | 'folderId'>
+
+const prefsOf = (n: Note): Prefs => ({
+  fontFamily: n.fontFamily,
+  fontSize: n.fontSize,
+  autoSave: n.autoSave,
+  pinned: n.pinned,
+  color: n.color,
+  tags: n.tags
+})
 
 interface EditorProps {
   note: Note
   isNew: boolean
   settings: Settings
-  onPersist(note: Note): Promise<void>
+  /** Every tag used in any note, for suggestions. */
+  allTags: string[]
+  onPersist(note: Note, options?: SaveOptions): Promise<void>
+  onMeta(id: string, patch: Partial<NoteMeta>): Promise<void>
+  /** Deletes a note for good (used for notes that were never really written). */
   onRemove(id: string): Promise<void>
+  onToast(text: string): void
   /** Ask the app to close the editor (runs prepareLeave). */
   onBack(): void
-  /** The note was deleted from inside the editor; close without asking. */
-  onDeleted(): void
+  /** Move this (already saved) note to the trash and close the editor. */
+  onTrash(id: string): void
+  /** The note had nothing worth keeping; just close. */
+  onDiscard(): void
 }
 
 type UnsavedChoice = 'save' | 'discard' | 'cancel'
@@ -63,12 +79,13 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
 
   const [title, setTitle] = useState(note.title)
   const [content, setContent] = useState(note.content)
-  const [prefs, setPrefs] = useState<Prefs>({ fontFamily: note.fontFamily, fontSize: note.fontSize, autoSave: note.autoSave })
+  const [prefs, setPrefs] = useState<Prefs>(() => prefsOf(note))
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const [savedPulse, setSavedPulse] = useState(0)
   const [popover, setPopover] = useState(false)
-  const [dialog, setDialog] = useState<null | 'unsaved' | 'delete'>(null)
+  const [unsavedOpen, setUnsavedOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [, rerender] = useReducer((x: number) => x + 1, 0)
 
   const savedRef = useRef<Note | null>(isNew ? null : note)
@@ -119,7 +136,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
   }, [])
 
   const save = useCallback(
-    (): Promise<boolean> =>
+    (options?: SaveOptions): Promise<boolean> =>
       enqueue(async () => {
         const { title, content, prefs } = latest.current
         if (isNoteEmpty({ title, content })) return true // empty notes are never written
@@ -134,7 +151,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
         }
         setSaving(true)
         try {
-          await propsRef.current.onPersist(next)
+          await propsRef.current.onPersist(next, options)
           savedRef.current = next
           setSaveError(false)
           setSavedPulse((x) => x + 1)
@@ -150,7 +167,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     [enqueue, note]
   )
 
-  // Per-note font/size/auto-save choices apply right away, without touching the text.
+  // Per-note choices (font, colour, tags, pin…) apply right away, without touching the text.
   const updatePrefs = (patch: Partial<Prefs>) => {
     const next = { ...latest.current.prefs, ...patch }
     latest.current.prefs = next
@@ -158,9 +175,8 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     void enqueue(async () => {
       const s = savedRef.current
       if (!s) return
-      const updated = { ...s, ...next }
-      await propsRef.current.onPersist(updated)
-      savedRef.current = updated
+      await propsRef.current.onMeta(s.id, patch)
+      savedRef.current = { ...s, ...next }
     }).catch(() => setSaveError(true))
   }
 
@@ -244,10 +260,10 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
   const askUnsaved = () =>
     new Promise<UnsavedChoice>((resolve) => {
       unsavedResolve.current = resolve
-      setDialog('unsaved')
+      setUnsavedOpen(true)
     })
   const answerUnsaved = (c: UnsavedChoice) => {
-    setDialog(null)
+    setUnsavedOpen(false)
     unsavedResolve.current?.(c)
     unsavedResolve.current = null
   }
@@ -258,8 +274,13 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
       await chain.current.catch(() => {})
       const { title, content } = latest.current
       if (isNoteEmpty({ title, content })) {
-        // Nothing written: drop the note (also removes an existing note that was emptied).
-        if (savedRef.current) await propsRef.current.onRemove(note.id)
+        // Nothing written: drop a new note. A note that existed before and was emptied goes
+        // to the trash with its last text instead, in case it was cleared by accident.
+        if (savedRef.current) {
+          const { title, content } = savedRef.current
+          if (isNew && (title + content).trim().length < 20) await propsRef.current.onRemove(note.id)
+          else await propsRef.current.onMeta(note.id, { deletedAt: Date.now() })
+        }
         return true
       }
       const s = savedRef.current
@@ -276,6 +297,23 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
       leaving.current = null
     })
     return run
+  }
+
+  // ----- delete & history -----
+  const trash = async () => {
+    await save() // keep the newest text, so a restored note is complete
+    if (savedRef.current) propsRef.current.onTrash(note.id)
+    else propsRef.current.onDiscard()
+  }
+
+  const restoreVersion = async (v: NoteVersion) => {
+    setHistoryOpen(false)
+    await save() // the text being replaced becomes a version of its own
+    history.current.seal()
+    setTitle(v.title)
+    latest.current = { ...latest.current, title: v.title, content: v.content }
+    changeBody(v.content, v.content.length, v.content.length)
+    if (await save({ snapshot: true })) propsRef.current.onToast(t.versionRestored)
   }
 
   useImperativeHandle(ref, () => ({
@@ -296,6 +334,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
 
   useEscape(() => propsRef.current.onBack())
   useEscape(() => setPopover(false), popover)
+  const popoverRef = useOutsideClick(popover, () => setPopover(false))
 
   const deferred = useDeferredValue(content)
   const words = useMemo(() => countWords(deferred), [deferred])
@@ -320,7 +359,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
   }[status]
 
   return (
-    <div className="editor">
+    <div className={`editor ${prefs.color ? `tinted c-${prefs.color}` : ''}`}>
       <header className="titlebar editor-bar">
         <motion.button type="button" className="back-btn" onClick={props.onBack} whileTap={{ scale: 0.94 }} transition={snappy}>
           <ChevronLeftIcon size={20} />
@@ -348,7 +387,13 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
           <IconButton label={`${t.redo} (${isMac ? shortcut('Z', true) : shortcut('Y')})`} onClick={redo} disabled={!history.current.canRedo}>
             <RedoIcon />
           </IconButton>
-          <div className="popover-anchor">
+          <IconButton label={prefs.pinned ? t.unpin : t.pin} active={prefs.pinned} onClick={() => updatePrefs({ pinned: !prefs.pinned })}>
+            <PinIcon />
+          </IconButton>
+          <IconButton label={t.history} onClick={() => setHistoryOpen(true)} disabled={!saved}>
+            <ClockIcon />
+          </IconButton>
+          <div className="popover-anchor" ref={popoverRef}>
             <IconButton label={t.textOptions} onClick={() => setPopover((v) => !v)} active={popover}>
               <TextFormatIcon size={20} />
             </IconButton>
@@ -358,12 +403,11 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
                   prefs={prefs}
                   settings={settings}
                   onChange={updatePrefs}
-                  onClose={() => setPopover(false)}
                 />
               )}
             </AnimatePresence>
           </div>
-          <IconButton label={t.deleteNote} onClick={() => setDialog('delete')} danger>
+          <IconButton label={t.deleteNote} onClick={() => void trash()} danger>
             <TrashIcon />
           </IconButton>
         </div>
@@ -386,7 +430,11 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
           spellCheck={false}
           style={{ fontSize: Math.round(fontSize * 1.6) }}
         />
-        <div className="meta-line">{saved ? t.edited(formatDate(saved.updatedAt, lang, t)) : t.newNote}</div>
+        <div className="meta-line">
+          <span>{saved ? t.edited(formatDate(saved.updatedAt, lang, t)) : t.newNote}</span>
+          <ColorPicker value={prefs.color} onChange={(color) => updatePrefs({ color })} />
+          <TagEditor tags={prefs.tags} allTags={props.allTags} onChange={(tags) => updatePrefs({ tags })} />
+        </div>
         <textarea
           ref={bodyRef}
           className="body-input"
@@ -410,7 +458,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
       </footer>
 
       <Dialog
-        open={dialog === 'unsaved'}
+        open={unsavedOpen}
         title={t.unsavedTitle}
         body={t.unsavedBody}
         onDismiss={() => answerUnsaved('cancel')}
@@ -420,28 +468,11 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
           { label: t.cancel, onClick: () => answerUnsaved('cancel') }
         ]}
       />
-      <Dialog
-        open={dialog === 'delete'}
-        title={t.deleteTitle}
-        body={t.deleteBody}
-        icon={<TrashIcon size={26} />}
-        onDismiss={() => setDialog(null)}
-        actions={[
-          { label: t.cancel, onClick: () => setDialog(null) },
-          {
-            label: t.delete,
-            kind: 'danger',
-            onClick: async () => {
-              setDialog(null)
-              await chain.current.catch(() => {})
-              if (savedRef.current) await props.onRemove(note.id)
-              savedRef.current = null
-              latest.current = { ...latest.current, title: '', content: '' }
-              props.onDeleted()
-            }
-          }
-        ]}
-      />
+      <AnimatePresence>
+        {historyOpen && (
+          <HistorySheet noteId={note.id} fontFamily={fontCss(fontId)} onRestore={(v) => void restoreVersion(v)} onClose={() => setHistoryOpen(false)} />
+        )}
+      </AnimatePresence>
     </div>
   )
 })
@@ -449,25 +480,13 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
 function TextPopover({
   prefs,
   settings,
-  onChange,
-  onClose
+  onChange
 }: {
   prefs: Prefs
   settings: Settings
   onChange: (p: Partial<Prefs>) => void
-  onClose: () => void
 }) {
   const { t } = useI18n()
-  const panel = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      const anchor = panel.current?.parentElement
-      if (anchor && !anchor.contains(e.target as Node)) onClose()
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [onClose])
 
   const fontOptions: { id: FontId | null; label: string; css: string }[] = [
     { id: null, label: `${t.followApp} (${fontLabel(settings.fontFamily)})`, css: fontCss(settings.fontFamily) },
@@ -477,7 +496,6 @@ function TextPopover({
 
   return (
     <motion.div
-      ref={panel}
       className="popover glass-panel"
       initial={{ opacity: 0, scale: 0.85, y: -8 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}

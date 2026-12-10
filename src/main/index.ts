@@ -6,7 +6,7 @@ import { join } from 'path'
 import os from 'os'
 import { Store, mergeSettings, sanitizeNote } from './storage'
 import { DEFAULT_SETTINGS } from '../shared/types'
-import type { AppInfo, MenuCommand, Settings, WindowState } from '../shared/types'
+import type { AppInfo, MenuCommand, SaveOptions, Settings, WindowState } from '../shared/types'
 
 const isMac = process.platform === 'darwin'
 const isWin = process.platform === 'win32'
@@ -247,8 +247,14 @@ function registerIpc(): void {
     version: app.getVersion()
   }))
   ipcMain.handle('notes:list', () => store.listNotes())
-  ipcMain.handle('notes:save', (_e, note: unknown) => store.saveNote(sanitizeNote(note)))
+  ipcMain.handle('notes:save', (_e, note: unknown, options: unknown) =>
+    store.saveNote(sanitizeNote(note), { snapshot: (options as SaveOptions | undefined)?.snapshot === true })
+  )
+  ipcMain.handle('notes:meta', (_e, id: unknown, patch: unknown) => store.updateMeta(String(id), patch))
+  ipcMain.handle('notes:versions', (_e, id: unknown) => store.listVersions(String(id)))
   ipcMain.handle('notes:delete', (_e, id: unknown) => store.deleteNote(String(id)))
+  ipcMain.handle('library:get', () => store.loadLibrary())
+  ipcMain.handle('library:save', (_e, library: unknown) => store.saveLibrary(library))
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:update', async (_e, patch: unknown) => {
     const { window: _ignored, ...rest } = (patch ?? {}) as Partial<Settings>
