@@ -2,7 +2,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
-import type { MenuCommand, Note, OnePadApi, Settings } from '../shared/types'
+import type { MenuCommand, Note, OnePadApi, Settings, UpdateStatus } from '../shared/types'
 
 function listen<T>(channel: string, cb: (value: T) => void): () => void {
   const handler = (_e: IpcRendererEvent, value: T) => cb(value)
@@ -42,6 +42,12 @@ const api: OnePadApi = {
   onOpenNote: (cb) => listen<string>('notes:open', cb),
   onNoteChanged: (cb) => listen<Note>('notes:changed', cb),
   onNoteRemoved: (cb) => listen<string>('notes:removed', cb),
+  updateStatus: () => ipcRenderer.invoke('update:status'),
+  onUpdateStatus: (cb) => listen<UpdateStatus>('update:status', cb),
+  checkForUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  openReleases: () => ipcRenderer.invoke('update:page'),
   getLibrary: () => ipcRenderer.invoke('library:get'),
   saveLibrary: (library) => ipcRenderer.invoke('library:save', library),
   getSettings: () => ipcRenderer.invoke('settings:get'),

@@ -1698,6 +1698,38 @@ html:not(.glass) .quick-note {
   }
 }
 
+/* ---------- updates ---------- */
+
+.update-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 20px;
+  padding: 0 8px 0 16px;
+  overflow: hidden;
+  border-radius: 14px;
+  font-size: 13.5px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.update-banner > svg {
+  flex: none;
+  color: var(--accent);
+}
+.update-banner span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.update-banner .btn.small {
+  align-self: center;
+  flex: none;
+  height: 30px;
+}
+
 /* ---------- toast ---------- */
 
 .toast-layer {

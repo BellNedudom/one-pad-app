@@ -155,6 +155,8 @@ export interface Settings {
   /** Closing the window keeps OnePad in the tray, so the quick note shortcut keeps working. */
   runInBackground: boolean
   launchAtLogin: boolean
+  /** Look for a new version by itself. The only thing that uses the internet. */
+  autoUpdate: boolean
   /** The "OnePad is still running" message was shown once. */
   trayNoticeShown: boolean
   window?: WindowState
@@ -173,10 +175,19 @@ export const DEFAULT_SETTINGS: Settings = {
   quickShortcut: 'CommandOrControl+Shift+Space',
   runInBackground: true,
   launchAtLogin: false,
+  autoUpdate: true,
   trayNoticeShown: false
 }
 
 export const RELOCK_CHOICES = [1, 5, 15, 30, 0] as const
+
+export type UpdateStatus =
+  | { state: 'unsupported' | 'idle' | 'checking' | 'none' }
+  /** `manual`: OnePad cannot install it by itself here (macOS), so the download page opens instead. */
+  | { state: 'available'; version: string; manual: boolean }
+  | { state: 'downloading'; version: string; percent: number }
+  | { state: 'ready'; version: string }
+  | { state: 'error'; during: 'check' | 'download' }
 
 export interface AppInfo {
   platform: string
@@ -239,6 +250,14 @@ export interface OnePadApi {
   /** A note was saved or deleted in another OnePad window. */
   onNoteChanged(cb: (note: Note) => void): () => void
   onNoteRemoved(cb: (id: string) => void): () => void
+
+  updateStatus(): Promise<UpdateStatus>
+  onUpdateStatus(cb: (s: UpdateStatus) => void): () => void
+  checkForUpdate(): Promise<void>
+  downloadUpdate(): Promise<void>
+  /** Restarts into the new version. Close the open note first. */
+  installUpdate(): Promise<void>
+  openReleases(): Promise<void>
 
   getLibrary(): Promise<Library>
   saveLibrary(library: Library): Promise<Library>

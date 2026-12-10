@@ -9,6 +9,7 @@ import { deviceAuth, protectKey, unprotectKey, verifyUser } from './device'
 import { exportNotes, readBackup, writeBackup } from './files'
 import { setupQuickNote } from './quick'
 import { Store, mergeSettings, sanitizeNote } from './storage'
+import { setupUpdates } from './updates'
 import { DEFAULT_SETTINGS } from '../shared/types'
 import type { AppInfo, LockOptions, LockStatus, MenuCommand, Note, NoteLock, SaveOptions, Settings, UnlockResult, WindowState } from '../shared/types'
 
@@ -286,6 +287,23 @@ function tellOthers(sender: Electron.WebContents, channel: string, value: unknow
   for (const win of BrowserWindow.getAllWindows()) if (win.webContents !== sender) win.webContents.send(channel, value)
 }
 
+function registerUpdateIpc(): void {
+  const updates = setupUpdates({
+    auto: () => settings.autoUpdate,
+    send: (status) => mainWindow?.webContents.send('update:status', status),
+    beforeInstall: async () => {
+      await quick.closeWindow()
+      allowClose = true // the UI has saved and closed the open note already
+      quitting = true
+    }
+  })
+  ipcMain.handle('update:status', () => updates.status())
+  ipcMain.handle('update:check', () => updates.check())
+  ipcMain.handle('update:download', () => updates.download())
+  ipcMain.handle('update:install', () => updates.install())
+  ipcMain.handle('update:page', () => updates.openReleases())
+}
+
 function registerFileIpc(): void {
   const th = () => settings.language === 'th'
   ipcMain.handle('files:export', async (_e, ids: unknown, format: unknown) => {
@@ -339,6 +357,7 @@ function registerIpc(): void {
   })
   registerLockIpc()
   registerFileIpc()
+  registerUpdateIpc()
   ipcMain.handle('app:pending-note', () => {
     const id = pendingNote
     pendingNote = null
@@ -413,7 +432,7 @@ function registerLockIpc(): void {
 // ONEPAD_DATA_DIR lets tests use a throw-away folder instead of your real notes.
 // It also gets its own profile, so a test copy can run beside your normal OnePad.
 const testDataDir = process.env.ONEPAD_DATA_DIR
-if (isWin) app.setAppUserModelId('com.bellnedudom.onepad')
+if (isWin && app.getName() === 'OnePad') app.setAppUserModelId('com.bellnedudom.onepad')
 if (testDataDir) app.setPath('userData', join(testDataDir, 'profile'))
 
 // Turn off browser features a notes app never uses, to save memory and CPU.

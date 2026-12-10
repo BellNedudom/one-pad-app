@@ -162,6 +162,11 @@ export const SelectIcon = (p: P) => (
     <path d="M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM8.6 12.2l2.4 2.4 4.6-5" />
   </Svg>
 )
+export const DownloadIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 4v10.5M7.5 10.5 12 15l4.5-4.5M5 19.5h14" />
+  </Svg>
+)
 export const MinusIcon = (p: P) => (
   <Svg {...p} strokeWidth={2.2}>
     <path d="M5 12h14" />

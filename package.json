@@ -1,7 +1,7 @@
 {
   "name": "onepad",
   "productName": "OnePad",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "OnePad — แอพจดโน้ตที่รวมทุกโน้ตไว้ที่เดียว",
   "main": "./out/main/index.js",
   "author": "BellNedudom",
@@ -12,8 +12,8 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "dist:win": "electron-vite build && electron-builder --win",
-    "dist:mac": "electron-vite build && electron-builder --mac"
+    "dist:win": "electron-vite build && electron-builder --win --publish never",
+    "dist:mac": "electron-vite build && electron-builder --mac --publish never"
   },
   "devDependencies": {
     "@fontsource/ibm-plex-sans-thai": "^5.3.1",
@@ -25,6 +25,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
     "electron-vite": "^6.0.0",
     "motion": "^15.0.2",
     "react": "^19.3.1",

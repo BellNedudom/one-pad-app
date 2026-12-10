@@ -1,12 +1,18 @@
 # Builds the OnePad installers on GitHub's computers.
-# Start it from the repo's "Actions" tab → "Build installers" → "Run workflow",
-# or by pushing a tag like v0.2.0. The installers appear under "Artifacts".
+#
+# Try it out:    "Actions" tab → "Build installers" → "Run workflow". The installers appear under "Artifacts".
+# New version:   npm version patch   (changes the number in package.json and makes the tag)
+#                git push --follow-tags
+#                This also publishes a release, and installed copies of OnePad then offer the update.
 name: Build installers
 
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -15,10 +21,8 @@ jobs:
         include:
           - os: windows-latest
             script: dist:win
-            files: release/*.exe
           - os: macos-latest
             script: dist:mac
-            files: release/*.dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -26,11 +30,40 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: The tag must match the version in package.json
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run ${{ matrix.script }}
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false # no code-signing certificate yet
       - uses: actions/upload-artifact@v4
         with:
           name: OnePad-${{ matrix.os }}
-          path: ${{ matrix.files }}
+          if-no-files-found: error
+          # The .blockmap and latest*.yml files are what lets installed copies update themselves.
+          path: |
+            release/OnePad-*.exe
+            release/OnePad-*.dmg
+            release/OnePad-*.blockmap
+            release/latest*.yml
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # Uploaded as a draft first, so nobody is offered a half-uploaded update.
+        run: |
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag --title "OnePad ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

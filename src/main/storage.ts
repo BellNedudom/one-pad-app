@@ -302,7 +302,7 @@ export function mergeSettings(current: Settings, patch: unknown): Settings {
   if (oneOf(VIEW_MODES, p.view)) next.view = p.view
   if ((RELOCK_CHOICES as readonly unknown[]).includes(p.relockMinutes)) next.relockMinutes = p.relockMinutes as number
   if (oneOf(QUICK_SHORTCUTS, p.quickShortcut)) next.quickShortcut = p.quickShortcut
-  for (const key of ['runInBackground', 'launchAtLogin', 'trayNoticeShown'] as const) {
+  for (const key of ['runInBackground', 'launchAtLogin', 'autoUpdate', 'trayNoticeShown'] as const) {
     const v = p[key]
     if (typeof v === 'boolean') next[key] = v
   }

@@ -12,6 +12,7 @@ import { SelectionBar } from './components/SelectionBar'
 import { SettingsSheet } from './components/SettingsSheet'
 import { Toast, useToast } from './components/Toast'
 import { TrashView } from './components/TrashView'
+import { UpdateBanner, useUpdateStatus } from './components/Updates'
 import { handleEscape, useEscape } from './lib/escape'
 import { fontCss } from './lib/fonts'
 import { I18nContext, STRINGS } from './lib/i18n'
@@ -87,6 +88,7 @@ export default function App() {
   const [selected, setSelected] = useState<ReadonlySet<string> | null>(null)
   /** A locked note that has to be unlocked before exporting. */
   const [unlockRequest, setUnlockRequest] = useState<{ note: Note; done: (ok: boolean) => void } | null>(null)
+  const update = useUpdateStatus()
   const recoveryShown = useRef(false)
   recoveryShown.current = recoveryKey !== null
   const [filter, setFilter] = useState<Filter>(NO_FILTER)
@@ -308,6 +310,12 @@ export default function App() {
     setSelected(null)
     if (to === 'new') await createFolder(t.newFolder, ids)
     else for (const id of ids) await moveToFolder(id, to)
+  }
+
+  const installUpdate = async () => {
+    setSettingsOpen(false)
+    if (recoveryShown.current || !(await leaveEditor())) return
+    await api.installUpdate()
   }
 
   // ----- backup -----
@@ -554,6 +562,7 @@ export default function App() {
                 moveToFolder: (id, to) => void moveToFolder(id, to),
                 moveToNewFolder: (id) => void createFolder(t.newFolder, [id])
               }}
+              banner={<UpdateBanner status={update} onInstall={() => void installUpdate()} />}
               selected={selected}
               onSelectMode={() => setSelected(selected ? null : new Set())}
               selectionBar={
@@ -677,6 +686,8 @@ export default function App() {
           </AnimatePresence>
 
           <SettingsSheet
+            update={update}
+            onInstallUpdate={() => void installUpdate()}
             onBackup={() => void backup()}
             onImport={() => void importBackup()}
             onNewRecoveryKey={() => void attempt(api.newRecoveryKey().then(setRecoveryKey))}

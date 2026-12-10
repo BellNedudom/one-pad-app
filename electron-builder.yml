@@ -22,6 +22,12 @@ electronLanguages:
   - en-US
   - en
 npmRebuild: false
+
+# Where installed copies look for new versions. Releases are made by .github/workflows/build.yml.
+publish:
+  provider: github
+  owner: BellNedudom
+  repo: one-pad-app
 afterPack: scripts/after-pack.cjs
 
 win:
@@ -36,7 +42,7 @@ nsis:
   perMachine: false # install for this user only: no admin rights needed
   allowElevation: true
   allowToChangeInstallationDirectory: true
-  createDesktopShortcut: always # OnePad icon on the Desktop
+  createDesktopShortcut: true # OnePad icon on the Desktop (an update does not bring it back if you removed it)
   createStartMenuShortcut: true
   shortcutName: OnePad
   runAfterFinish: true
@@ -52,6 +58,9 @@ nsis:
 
 mac:
   icon: build/icon.png
+  # No paid Apple certificate: sign "ad hoc", which Apple Silicon needs to run the app at all.
+  identity: '-'
+  hardenedRuntime: false
   category: public.app-category.productivity
   target:
     - target: dmg

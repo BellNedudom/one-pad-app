@@ -2,7 +2,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, QUICK_SHORTCUTS, RELOCK_CHOICES } from '../../../shared/types'
-import type { AppInfo, FontId, Settings } from '../../../shared/types'
+import type { AppInfo, FontId, Settings, UpdateStatus } from '../../../shared/types'
 import { useEscape } from '../lib/escape'
 import { FONTS } from '../lib/fonts'
 import { useI18n } from '../lib/i18n'
@@ -10,6 +10,7 @@ import { bouncy } from '../lib/motion'
 import { acceleratorLabel, isWin, isMac, shortcut } from '../lib/platform'
 import { IconButton, Segmented, Stepper, Switch } from './Controls'
 import { Dialog } from './Dialog'
+import { UpdateRows } from './Updates'
 import { CheckIcon, FolderIcon, XIcon } from './Icons'
 
 export function SettingsSheet({
@@ -20,6 +21,8 @@ export function SettingsSheet({
   onNewRecoveryKey,
   onBackup,
   onImport,
+  update,
+  onInstallUpdate,
   onClose
 }: {
   open: boolean
@@ -29,6 +32,8 @@ export function SettingsSheet({
   onNewRecoveryKey: () => void
   onBackup: () => void
   onImport: () => void
+  update: UpdateStatus
+  onInstallUpdate: () => void
   onClose: () => void
 }) {
   const { t } = useI18n()
@@ -181,7 +186,11 @@ export function SettingsSheet({
                 </div>
               </Section>
 
-              {info && <p className="version">OnePad · {t.version(info.version)}</p>}
+              {info && (
+                <Section title={t.updates}>
+                  <UpdateRows status={update} settings={settings} version={info.version} onChange={onChange} onInstall={onInstallUpdate} />
+                </Section>
+              )}
             </div>
           </motion.div>
         </motion.div>

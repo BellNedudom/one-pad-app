@@ -43,6 +43,8 @@ interface HomeProps {
   onSelectMode: () => void
   /** Replaces the + button while choosing notes. */
   selectionBar: ReactNode
+  /** Shown between the search row and the notes (new version available). */
+  banner: ReactNode
   totalCount: number
   trashCount: number
   query: string
@@ -158,6 +160,8 @@ export function Home(props: HomeProps) {
           ]}
         />
       </div>
+
+      {props.banner}
 
       <AnimatePresence initial={false}>
         {folder && (

@@ -147,6 +147,13 @@ export function setupQuickNote(deps: Deps) {
   return {
     apply,
     toggle,
+    /** Lets the window save and close. Resolves when it is gone. */
+    closeWindow: () =>
+      new Promise<void>((resolve) => {
+        if (!win) return resolve()
+        win.once('closed', () => resolve())
+        win.close()
+      }),
     /** Shown once, the first time the window is closed while OnePad keeps running. */
     explainTray() {
       const t = TEXT[deps.settings().language]
