@@ -7,6 +7,7 @@ import type { AppInfo, Folder, Library, MenuCommand, Note, NoteMeta, SaveOptions
 import { Editor, type EditorHandle } from './components/Editor'
 import { Home } from './components/Home'
 import { NO_FILTER, type Filter } from './components/Labels'
+import { RecoveryKeyDialog, SetLockSheet, UnlockSheet } from './components/Lock'
 import { SettingsSheet } from './components/SettingsSheet'
 import { Toast, useToast } from './components/Toast'
 import { TrashView } from './components/TrashView'
@@ -16,7 +17,7 @@ import { I18nContext, STRINGS } from './lib/i18n'
 import { buildItems, suggestFolderName } from './lib/library'
 import { softSpring, spring } from './lib/motion'
 import { isMac, isWin, modKey } from './lib/platform'
-import { newId, noteMatches, sortNotes } from './lib/text'
+import { newId, noteMatches, redact, sortNotes } from './lib/text'
 
 const api = window.onepad
 
@@ -77,6 +78,12 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [trashOpen, setTrashOpen] = useState(false)
+  /** The locked note the user is trying to open, and the one getting a lock from the overview. */
+  const [unlocking, setUnlocking] = useState<Note | null>(null)
+  const [locking, setLocking] = useState<Note | null>(null)
+  const [recoveryKey, setRecoveryKey] = useState<string | null>(null)
+  const recoveryShown = useRef(false)
+  recoveryShown.current = recoveryKey !== null
   const [filter, setFilter] = useState<Filter>(NO_FILTER)
   const { toast, show: showToast, hide: hideToast } = useToast()
   const t = STRINGS[settings?.language ?? 'th']
@@ -222,8 +229,11 @@ export default function App() {
     if (openRef.current || trashOpen) return
     const note = notesRef.current.find((n) => n.id === id)
     if (!note) return
-    setOpen({ note, isNew: false, origin: rectOf(document.querySelector(`[data-note-id="${id}"]`), 22) })
+    if (note.lock) setUnlocking(note)
+    else showNote(note)
   }
+  const showNote = (note: Note) =>
+    setOpen({ note, isNew: false, origin: rectOf(document.querySelector(`[data-note-id="${note.id}"]`), 22) })
 
   /** Closes the editor without asking (the editor already agreed). */
   const finishClose = (target: 'card' | 'fade' = 'card') => {
@@ -237,6 +247,7 @@ export default function App() {
     }
     setExitTarget(to)
     setClosingIds((ids) => [...ids, id])
+    void api.relockNote(id) // a locked note needs its code again from here on
     setOpen(null)
   }
 
@@ -255,8 +266,44 @@ export default function App() {
     }
   }
 
+  /** Saves and closes the open locked note without asking (nobody is at the keyboard). */
+  const lockNow = async (message?: string) => {
+    setUnlocking(null)
+    const cur = openRef.current
+    if (!cur || !notesRef.current.some((n) => n.id === cur.note.id && n.lock)) return
+    const editor = editors.current.get(cur.note.id)
+    if (editor && !(await editor.saveForLock())) return // could not save: keep it open rather than lose text
+    if (openRef.current?.note.id !== cur.note.id) return
+    finishClose()
+    if (message) showToast({ text: message })
+  }
+  const lockNowRef = useRef(lockNow)
+  lockNowRef.current = lockNow
+  const openIsLocked = open !== null && notes.some((n) => n.id === open.note.id && n.lock !== null)
+  const relockMinutes = settings?.relockMinutes ?? 5
+  const autoLockedText = t.autoLocked
+  useEffect(() => {
+    if (!openIsLocked || relockMinutes === 0) return
+    let last = Date.now()
+    const active = () => {
+      last = Date.now()
+    }
+    const events = ['keydown', 'pointerdown', 'pointermove', 'wheel'] as const
+    for (const e of events) window.addEventListener(e, active, { passive: true, capture: true })
+    const timer = setInterval(() => {
+      if (Date.now() - last > relockMinutes * 60_000) void lockNowRef.current(autoLockedText)
+    }, 5000)
+    return () => {
+      for (const e of events) window.removeEventListener(e, active, { capture: true })
+      clearInterval(timer)
+    }
+  }, [openIsLocked, relockMinutes, autoLockedText])
+  useEffect(() => api.onRelockRequested(() => void lockNowRef.current()), [])
+
   const newNote = async () => {
     if (openRef.current && !(await leaveEditor())) return
+    setUnlocking(null)
+    setLocking(null)
     setTrashOpen(false)
     const now = Date.now()
     const note: Note = {
@@ -272,7 +319,8 @@ export default function App() {
       color: null,
       tags: [],
       folderId: folder?.id ?? null,
-      deletedAt: null
+      deletedAt: null,
+      lock: null
     }
     setOpen({ note, isNew: true, origin: fabOrigin() })
   }
@@ -335,6 +383,7 @@ export default function App() {
     const offMenu = api.onMenuCommand((cmd) => void commandRef.current(cmd))
     const offClose = api.onCloseRequested(async () => {
       api.closeAck()
+      if (recoveryShown.current) return // the recovery key is shown only once: do not close over it
       if (await leaveRef.current()) api.closeOk()
     })
     return () => {
@@ -408,6 +457,7 @@ export default function App() {
                 ungroup: (id) => void ungroup(id),
                 trash: (id) => void trash(id),
                 togglePin: (n) => void attempt(updateMeta(n.id, { pinned: !n.pinned })),
+                lock: (id) => setLocking(notes.find((n) => n.id === id) ?? null),
                 reorder,
                 combine: (a, b) => void combine(a, b),
                 moveToFolder: (id, to) => void moveToFolder(id, to),
@@ -466,6 +516,8 @@ export default function App() {
                   onPersist={persist}
                   onMeta={updateMeta}
                   onToast={(text) => showToast({ text })}
+                  onLockChanged={(n) => putNote(redact(n))}
+                  onRecoveryKey={setRecoveryKey}
                   onRemove={remove}
                   onBack={() => void leaveEditor()}
                   onTrash={(id) => {
@@ -478,7 +530,37 @@ export default function App() {
             )}
           </AnimatePresence>
 
+          <AnimatePresence>
+            {unlocking && (
+              <UnlockSheet
+                key={unlocking.id}
+                note={unlocking}
+                onClose={() => setUnlocking(null)}
+                onUnlocked={(note) => {
+                  setUnlocking(null)
+                  putNote(redact(note))
+                  showNote(note)
+                }}
+              />
+            )}
+            {locking && (
+              <SetLockSheet
+                key={locking.id}
+                note={locking}
+                onClose={() => setLocking(null)}
+                onRecoveryKey={setRecoveryKey}
+                onLocked={(note) => {
+                  setLocking(null)
+                  putNote(redact(note))
+                  void api.relockNote(note.id)
+                  showToast({ text: t.noteLocked })
+                }}
+              />
+            )}
+          </AnimatePresence>
+
           <SettingsSheet
+            onNewRecoveryKey={() => void attempt(api.newRecoveryKey().then(setRecoveryKey))}
             open={settingsOpen}
             settings={settings}
             info={info}
@@ -486,6 +568,7 @@ export default function App() {
             onClose={() => setSettingsOpen(false)}
           />
 
+          <RecoveryKeyDialog text={recoveryKey} onDone={() => setRecoveryKey(null)} />
           <Toast toast={toast} onHide={hideToast} />
         </div>
       </MotionConfig>

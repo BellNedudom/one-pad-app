@@ -75,7 +75,7 @@ export function TrashView({
                     >
                       <div className="trash-text">
                         <h3 className="card-title">{title}</h3>
-                        <p className="one-line">{preview || t.noContent}</p>
+                        <p className="one-line">{n.lock ? t.lockedContent : preview || t.noContent}</p>
                       </div>
                       <span className="card-date">{t.daysLeft(daysLeft(n))}</span>
                       <IconButton label={t.restore} onClick={() => onRestore(n.id)}>

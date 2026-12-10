@@ -1,12 +1,14 @@
 // Main process: creates the window, owns the files on disk, and answers the UI.
 
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen, shell } from 'electron'
 import type { MenuItemConstructorOptions, Rectangle, BrowserWindowConstructorOptions } from 'electron'
 import { join } from 'path'
+import { promises as fs } from 'fs'
 import os from 'os'
+import { deviceAuth, protectKey, unprotectKey, verifyUser } from './device'
 import { Store, mergeSettings, sanitizeNote } from './storage'
 import { DEFAULT_SETTINGS } from '../shared/types'
-import type { AppInfo, MenuCommand, SaveOptions, Settings, WindowState } from '../shared/types'
+import type { AppInfo, LockOptions, LockStatus, MenuCommand, Note, NoteLock, SaveOptions, Settings, UnlockResult, WindowState } from '../shared/types'
 
 const isMac = process.platform === 'darwin'
 const isWin = process.platform === 'win32'
@@ -151,7 +153,9 @@ function createWindow(): void {
   })
   ipcMain.removeAllListeners('app:close-ack')
   ipcMain.on('app:close-ack', () => clearTimeout(ackTimer))
+  win.webContents.on('render-process-gone', () => void store.relockAll())
   win.on('closed', () => {
+    void store.relockAll()
     mainWindow = null
     allowClose = false
     if (quitting) app.quit()
@@ -247,12 +251,16 @@ function registerIpc(): void {
     version: app.getVersion()
   }))
   ipcMain.handle('notes:list', () => store.listNotes())
-  ipcMain.handle('notes:save', (_e, note: unknown, options: unknown) =>
-    store.saveNote(sanitizeNote(note), { snapshot: (options as SaveOptions | undefined)?.snapshot === true })
-  )
+  ipcMain.handle('notes:save', (_e, note: unknown, options: unknown) => {
+    // The overview only has a blanked-out copy of a locked note. Never let that replace the real text.
+    const lock = (note as Note | undefined)?.lock
+    if (lock && !lock.open) throw new Error('Note is locked')
+    return store.saveNote(sanitizeNote(note), { snapshot: (options as SaveOptions | undefined)?.snapshot === true })
+  })
   ipcMain.handle('notes:meta', (_e, id: unknown, patch: unknown) => store.updateMeta(String(id), patch))
   ipcMain.handle('notes:versions', (_e, id: unknown) => store.listVersions(String(id)))
   ipcMain.handle('notes:delete', (_e, id: unknown) => store.deleteNote(String(id)))
+  registerLockIpc()
   ipcMain.handle('library:get', () => store.loadLibrary())
   ipcMain.handle('library:save', (_e, library: unknown) => store.saveLibrary(library))
   ipcMain.handle('settings:get', () => settings)
@@ -269,6 +277,49 @@ function registerIpc(): void {
     allowClose = true
     mainWindow?.close()
   })
+}
+
+function registerLockIpc(): void {
+  ipcMain.handle('lock:status', async (): Promise<LockStatus> => ({ device: await deviceAuth(), hasRecoveryKey: store.hasRecoveryKey }))
+  ipcMain.handle('lock:set', (_e, id: unknown, o: LockOptions) =>
+    store.lockNote(String(id), {
+      kind: o.kind === 'password' ? 'password' : 'pin',
+      code: String(o.code),
+      hint: String(o.hint ?? ''),
+      device: o.device === true,
+      recovery: o.recovery === true,
+      showTitle: o.showTitle === true
+    })
+  )
+  ipcMain.handle('lock:open', (_e, id: unknown, code: unknown) => store.unlockWithCode(String(id), String(code)))
+  ipcMain.handle('lock:open-recovery', (_e, id: unknown, key: unknown) => store.unlockWithRecovery(String(id), String(key).slice(0, 200)))
+  ipcMain.handle('lock:open-device', async (_e, id: unknown): Promise<UnlockResult> => {
+    if (!(await store.canUseDeviceKey(String(id)))) return { ok: false, reason: 'unavailable' }
+    const message = settings.language === 'th' ? 'ยืนยันว่าเป็นคุณ เพื่อเปิดโน้ตที่ล็อกไว้ใน OnePad' : 'Confirm it is you to open a locked note in OnePad'
+    const result = await verifyUser(mainWindow, message)
+    mainWindow?.focus()
+    return result === 'ok' ? store.unlockWithDeviceKey(String(id)) : { ok: false, reason: result }
+  })
+  ipcMain.handle('lock:close', (_e, id: unknown) => store.relock(String(id)))
+  ipcMain.handle('lock:change-code', (_e, id: unknown, kind: unknown, code: unknown, hint: unknown) =>
+    store.changeCode(String(id), kind === 'password' ? 'password' : 'pin', String(code), String(hint ?? ''))
+  )
+  ipcMain.handle('lock:update', (_e, id: unknown, patch: Partial<NoteLock>) => store.updateLock(String(id), patch ?? {}))
+  ipcMain.handle('lock:remove', (_e, id: unknown) => store.removeLock(String(id)))
+  ipcMain.handle('lock:new-recovery', () => store.newRecoveryKey())
+  ipcMain.handle('app:copy', (_e, text: unknown) => clipboard.writeText(String(text)))
+  ipcMain.handle('lock:save-recovery', async (_e, text: unknown) => {
+    const options = { defaultPath: join(app.getPath('documents'), 'OnePad Recovery Key.txt'), filters: [{ name: 'Text', extensions: ['txt'] }] }
+    const { filePath } = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options)
+    if (!filePath) return false
+    await fs.writeFile(filePath, String(text).slice(0, 2000), 'utf8')
+    return true
+  })
+
+  // Walking away from the computer locks the open note: the UI saves and closes it.
+  const relock = () => mainWindow?.webContents.send('lock:relock')
+  powerMonitor.on('lock-screen', relock)
+  powerMonitor.on('suspend', relock)
 }
 
 // ---------- app lifecycle ----------
@@ -293,7 +344,11 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
-    store = new Store(testDataDir || join(app.getPath('userData'), 'data'))
+    store = new Store(testDataDir || join(app.getPath('userData'), 'data'), {
+      protect: protectKey,
+      unprotect: unprotectKey,
+      available: async () => (await deviceAuth()) !== null
+    })
     await store.init()
     settings = await store.loadSettings()
     nativeTheme.themeSource = settings.theme

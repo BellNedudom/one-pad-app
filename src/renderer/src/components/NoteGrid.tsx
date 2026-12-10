@@ -10,7 +10,7 @@ import { spring } from '../lib/motion'
 import { cardText, formatDate } from '../lib/text'
 import { useCardDrag } from '../lib/useCardDrag'
 import { ContextMenu, type MenuEntry } from './ContextMenu'
-import { FolderIcon, PinIcon, TrashIcon } from './Icons'
+import { FolderIcon, LockIcon, PinIcon, TrashIcon } from './Icons'
 
 /** With more cards than this, cards stop animating around each other so scrolling stays smooth. */
 const ANIMATE_UP_TO = 120
@@ -23,6 +23,7 @@ export interface GridActions {
   ungroup: (id: string) => void
   trash: (id: string) => void
   togglePin: (note: Note) => void
+  lock: (id: string) => void
   reorder: (ids: string[]) => void
   /** Puts a note on top of another note (makes a folder) or into a folder. */
   combine: (noteId: string, targetId: string) => void
@@ -103,6 +104,7 @@ export function NoteGrid({
     return [
       { label: t.openItem, onClick: () => actions.open(note.id) },
       { label: note.pinned ? t.unpin : t.pin, onClick: () => actions.togglePin(note) },
+      ...(note.lock ? [] : [{ label: t.lockNoteMenu, onClick: () => actions.lock(note.id) }]),
       {
         label: t.moveToFolder,
         children: [
@@ -171,7 +173,7 @@ export function NoteGrid({
 
 const cardClass = (item: Item) =>
   item.kind === 'note'
-    ? `note-card glass-card ${item.note.color ? `tinted c-${item.note.color}` : ''} ${item.note.pinned ? 'pinned' : ''}`
+    ? `note-card glass-card ${item.note.color ? `tinted c-${item.note.color}` : ''} ${item.note.pinned ? 'pinned' : ''} ${item.note.lock ? 'locked' : ''}`
     : 'note-card glass-card folder-card'
 
 interface ShellProps {
@@ -241,10 +243,17 @@ function NoteContent({
   const pinLabel = note.pinned ? t.unpin : t.pin
   return (
     <>
-      <h3 className="card-title">{title}</h3>
-      <p className="card-preview" style={{ fontFamily: fontCss(note.fontFamily ?? defaultFont) }}>
-        {preview || <span className="muted">{t.noContent}</span>}
-      </p>
+      <h3 className="card-title">
+        {note.lock && <LockIcon size={14} className="title-lock" />}
+        {title}
+      </h3>
+      {note.lock ? (
+        <LockedPreview />
+      ) : (
+        <p className="card-preview" style={{ fontFamily: fontCss(note.fontFamily ?? defaultFont) }}>
+          {preview || <span className="muted">{t.noContent}</span>}
+        </p>
+      )}
       {note.tags.length > 0 && (
         <div className="card-tags">
           {note.tags.map((tag) => (
@@ -274,6 +283,21 @@ function NoteContent({
   )
 }
 
+/** Blurred made-up lines: pretty, and unrelated to the real text. */
+function LockedPreview() {
+  const { t } = useI18n()
+  return (
+    <div className="locked-preview" role="img" aria-label={t.lockedContent}>
+      <span style={{ width: '88%' }} />
+      <span style={{ width: '64%' }} />
+      <span style={{ width: '76%' }} />
+      <i>
+        <LockIcon size={20} />
+      </i>
+    </div>
+  )
+}
+
 function FolderContent({ folder, notes }: { folder: Folder; notes: Note[] }) {
   const { t } = useI18n()
   return (
@@ -281,6 +305,7 @@ function FolderContent({ folder, notes }: { folder: Folder; notes: Note[] }) {
       <div className="folder-minis" aria-hidden="true">
         {notes.slice(0, 4).map((n) => (
           <span key={n.id} className={`folder-mini ${n.color ? `c-${n.color} tinted` : ''}`}>
+            {n.lock && <LockIcon size={10} className="title-lock" />}
             {cardText(n, t).title}
           </span>
         ))}

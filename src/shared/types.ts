@@ -42,7 +42,57 @@ export interface Note {
   folderId: string | null
   /** When the note was moved to the trash, or null if it is not in the trash. */
   deletedAt: number | null
+  /** Null for a normal note. */
+  lock: NoteLock | null
 }
+
+export type LockKind = 'pin' | 'password'
+export const PIN_MIN = 4
+export const PIN_MAX = 6
+export const PASSWORD_MIN = 6
+export const HINT_MAX = 40
+
+/** A hint may remind you of the code, but must not contain it: everyone can read the hint. */
+export const hintGivesAway = (hint: string, code: string): boolean => {
+  const plain = (s: string) => s.normalize('NFC').toLowerCase().replace(/\s/g, '')
+  return plain(code).length > 0 && plain(hint).includes(plain(code))
+}
+
+/** What the UI may know about a locked note. Keys and encrypted data stay in the main process. */
+export interface NoteLock {
+  kind: LockKind
+  /** Shown faintly in the code field, like in Telegram. Not encrypted. */
+  hint: string | null
+  /** "Forgot code" may use Windows Hello / Touch ID on this computer. */
+  device: boolean
+  /** "Forgot code" may use the recovery key. */
+  recovery: boolean
+  /** The title is readable on the card without unlocking. */
+  showTitle: boolean
+  /** True only in the copy handed out by a successful unlock: it contains the text. */
+  open: boolean
+}
+
+export interface LockOptions {
+  kind: LockKind
+  code: string
+  hint: string
+  device: boolean
+  recovery: boolean
+  showTitle: boolean
+}
+
+export type DeviceAuth = 'windows-hello' | 'touch-id'
+
+export interface LockStatus {
+  device: DeviceAuth | null
+  hasRecoveryKey: boolean
+}
+
+export type UnlockResult =
+  | { ok: true; note: Note }
+  | { ok: false; reason: 'wrong' | 'cancelled' | 'unavailable' }
+  | { ok: false; reason: 'wait'; seconds: number }
 
 /** Everything about a note except its text. Can be changed without opening it. */
 export type NoteMeta = Pick<Note, 'fontFamily' | 'fontSize' | 'autoSave' | 'pinned' | 'color' | 'tags' | 'folderId' | 'deletedAt'>
@@ -93,6 +143,8 @@ export interface Settings {
   alwaysOnTop: boolean
   sort: SortMode
   view: ViewMode
+  /** An open locked note locks itself again after this many minutes without activity. 0 = never. */
+  relockMinutes: number
   window?: WindowState
 }
 
@@ -104,8 +156,11 @@ export const DEFAULT_SETTINGS: Settings = {
   autoSave: true,
   alwaysOnTop: false,
   sort: 'updated',
-  view: 'grid'
+  view: 'grid',
+  relockMinutes: 5
 }
+
+export const RELOCK_CHOICES = [1, 5, 15, 30, 0] as const
 
 export interface AppInfo {
   platform: string
@@ -127,6 +182,28 @@ export interface OnePadApi {
   /** Deletes a note and its old versions for good. */
   deleteNote(id: string): Promise<void>
   listVersions(id: string): Promise<NoteVersion[]>
+
+  lockStatus(): Promise<LockStatus>
+  /** Encrypts a note. `recoveryKey` is returned only when a new one was made: show it once. */
+  lockNote(id: string, options: LockOptions): Promise<{ note: Note; recoveryKey: string | null }>
+  unlockNote(id: string, code: string): Promise<UnlockResult>
+  unlockWithDevice(id: string): Promise<UnlockResult>
+  unlockWithRecovery(id: string, recoveryKey: string): Promise<UnlockResult>
+  /** Forgets the key of an unlocked note. */
+  relockNote(id: string): Promise<void>
+  // These need the note to be unlocked at the moment.
+  changeCode(id: string, kind: LockKind, code: string, hint: string): Promise<Note>
+  updateLock(id: string, patch: Partial<Pick<NoteLock, 'device' | 'recovery' | 'showTitle'>>): Promise<{ note: Note; recoveryKey: string | null }>
+  /** Turns it back into a normal, unencrypted note. */
+  removeLock(id: string): Promise<Note>
+  /** Makes a new recovery key and returns it. Show it once. */
+  newRecoveryKey(): Promise<string>
+  copyText(text: string): Promise<void>
+  /** Asks where to save, then writes a small text file. False if cancelled. */
+  saveRecoveryFile(text: string): Promise<boolean>
+  /** The computer was locked or is going to sleep. */
+  onRelockRequested(cb: () => void): () => void
+
   getLibrary(): Promise<Library>
   saveLibrary(library: Library): Promise<Library>
   getSettings(): Promise<Settings>

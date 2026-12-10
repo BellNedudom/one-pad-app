@@ -1,6 +1,7 @@
 // App settings, laid out like grouped iOS settings lists.
 import { AnimatePresence, motion } from 'motion/react'
-import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../../../shared/types'
+import { useEffect, useState } from 'react'
+import { FONT_SIZE_MAX, FONT_SIZE_MIN, RELOCK_CHOICES } from '../../../shared/types'
 import type { AppInfo, FontId, Settings } from '../../../shared/types'
 import { useEscape } from '../lib/escape'
 import { FONTS } from '../lib/fonts'
@@ -8,6 +9,7 @@ import { useI18n } from '../lib/i18n'
 import { bouncy } from '../lib/motion'
 import { shortcut } from '../lib/platform'
 import { IconButton, Segmented, Stepper, Switch } from './Controls'
+import { Dialog } from './Dialog'
 import { CheckIcon, FolderIcon, XIcon } from './Icons'
 
 export function SettingsSheet({
@@ -15,12 +17,14 @@ export function SettingsSheet({
   settings,
   info,
   onChange,
+  onNewRecoveryKey,
   onClose
 }: {
   open: boolean
   settings: Settings
   info: AppInfo | null
   onChange: (patch: Partial<Settings>) => void
+  onNewRecoveryKey: () => void
   onClose: () => void
 }) {
   const { t } = useI18n()
@@ -111,6 +115,22 @@ export function SettingsSheet({
                 </Row>
               </Section>
 
+              <Section title={t.security}>
+                <div className="settings-row column">
+                  <div className="row-text">
+                    <span className="row-label">{t.relockAfter}</span>
+                    <span className="row-hint">{t.relockHint}</span>
+                  </div>
+                  <Segmented
+                    label={t.relockAfter}
+                    value={String(settings.relockMinutes)}
+                    onChange={(v) => onChange({ relockMinutes: Number(v) })}
+                    options={RELOCK_CHOICES.map((n) => ({ value: String(n), label: t.minutes(n) }))}
+                  />
+                </div>
+                <RecoveryRow onNew={onNewRecoveryKey} />
+              </Section>
+
               <Section title={t.window}>
                 <Row label={t.alwaysOnTop} hint={t.alwaysOnTopHint}>
                   <Switch label={t.alwaysOnTop} checked={settings.alwaysOnTop} onChange={(alwaysOnTop) => onChange({ alwaysOnTop })} />
@@ -140,6 +160,41 @@ export function SettingsSheet({
         </motion.div>
       )}
     </AnimatePresence>
+  )
+}
+
+function RecoveryRow({ onNew }: { onNew: () => void }) {
+  const { t } = useI18n()
+  const [exists, setExists] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  useEffect(() => {
+    void window.onepad.lockStatus().then((s) => setExists(s.hasRecoveryKey))
+  }, [])
+  return (
+    <Row label={t.recoveryRow} hint={exists ? t.recoveryRowHint : t.recoveryRowNone}>
+      {exists && (
+        <button type="button" className="btn plain small" onClick={() => setConfirm(true)}>
+          {t.makeNewKey}
+        </button>
+      )}
+      <Dialog
+        open={confirm}
+        title={t.newKeyTitle}
+        body={t.newKeyBody}
+        onDismiss={() => setConfirm(false)}
+        actions={[
+          { label: t.cancel, onClick: () => setConfirm(false) },
+          {
+            label: t.makeNewKey,
+            kind: 'primary',
+            onClick: () => {
+              setConfirm(false)
+              onNew()
+            }
+          }
+        ]}
+      />
+    </Row>
   )
 }
 

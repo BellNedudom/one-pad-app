@@ -4,6 +4,15 @@
 // to disk, and only then renamed over the real file. A crash or power cut in
 // the middle of a save leaves either the old file or the new one — never a
 // half-written note.
+//
+// Files in the data folder:
+//   notes/<id>.json       a normal note
+//   notes/<id>.locked     a locked note: only dates, colour, tags etc. are readable,
+//                         the title and text are encrypted (see crypto.ts)
+//   versions/<id>.json    old versions (.locked when the note is locked)
+//   library.json          folders and manual order
+//   lock.json             public half of the recovery key, failed attempts
+//   settings.json
 
 import { promises as fs, openSync, writeSync, fsyncSync, closeSync, renameSync, rmSync, mkdirSync } from 'fs'
 import { join, dirname, basename } from 'path'
@@ -21,7 +30,33 @@ import {
   TRASH_DAYS,
   VIEW_MODES
 } from '../shared/types'
-import type { FontId, Library, Note, NoteMeta, NoteVersion, SaveOptions, Settings } from '../shared/types'
+import type {
+  FontId,
+  Library,
+  LockKind,
+  LockOptions,
+  Note,
+  NoteLock,
+  NoteMeta,
+  NoteVersion,
+  SaveOptions,
+  Settings,
+  UnlockResult
+} from '../shared/types'
+import { HINT_MAX, hintGivesAway, PASSWORD_MIN, PIN_MAX, PIN_MIN, RELOCK_CHOICES } from '../shared/types'
+import {
+  createRecoveryKey,
+  decrypt,
+  encrypt,
+  newCryptoId,
+  newKey,
+  openWithRecovery,
+  sealToRecovery,
+  unwrapWithCode,
+  wrapWithCode,
+  type CodeWrap,
+  type RecoveryWrap
+} from './crypto'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -133,6 +168,84 @@ function readMeta(n: Record<string, unknown>): NoteMeta {
   }
 }
 
+/** How a locked note looks on disk. Everything here is readable by anyone, except `data`. */
+interface LockedFile extends NoteMeta {
+  id: string
+  createdAt: number
+  updatedAt: number
+  lock: {
+    version: 1
+    /** Random id that ties all encrypted parts of this note together. */
+    cid: string
+    kind: LockKind
+    /** Reminder shown in the code field. Readable by anyone. */
+    hint: string | null
+    code: CodeWrap
+    recovery: RecoveryWrap | null
+    device: boolean
+    /** The note key protected by the operating system of this computer. */
+    deviceKey: string | null
+    /** Shown on the card, or null to keep the title secret. */
+    title: string | null
+  }
+  /** Encrypted { title, content }. */
+  data: string
+}
+
+/** Ways to protect a key with the operating system. Passed in, so this file needs no Electron. */
+export interface DeviceKeys {
+  protect(key: Buffer): string
+  unprotect(blob: string): Buffer | null
+  available(): Promise<boolean>
+}
+
+interface LockState {
+  recoveryPub: string | null
+  /** Public halves of recovery keys that were replaced on this computer. */
+  oldRecoveryPubs: string[]
+  attempts: Record<string, { count: number; until: number }>
+}
+
+const FREE_ATTEMPTS = 5
+const codeIsValid = (kind: LockKind, code: string) =>
+  kind === 'pin' ? new RegExp(`^\\d{${PIN_MIN},${PIN_MAX}}$`).test(code) : code.length >= PASSWORD_MIN && code.length <= 200
+
+const cleanHint = (v: unknown): string | null => str(v).replace(/\s+/g, ' ').trim().slice(0, HINT_MAX) || null
+
+const isCodeWrap = (v: any): v is CodeWrap =>
+  !!v && [v.N, v.r, v.p].every((x) => Number.isInteger(x) && x > 0) && typeof v.salt === 'string' && typeof v.box === 'string'
+const isRecoveryWrap = (v: any): v is RecoveryWrap =>
+  !!v && typeof v.pub === 'string' && typeof v.eph === 'string' && typeof v.box === 'string'
+
+/** Validates a locked note file (from disk or from a backup). */
+export function sanitizeLocked(raw: unknown): LockedFile {
+  const n = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>
+  const lock = n.lock ?? {}
+  if (!NOTE_ID.test(str(n.id))) throw new Error('Invalid note id')
+  if (lock.version !== 1 || !/^[0-9a-f]{32}$/.test(str(lock.cid)) || !isCodeWrap(lock.code) || typeof n.data !== 'string') {
+    throw new Error('Invalid locked note')
+  }
+  const now = Date.now()
+  return {
+    id: n.id,
+    createdAt: num(n.createdAt, now),
+    updatedAt: num(n.updatedAt, now),
+    ...readMeta(n),
+    lock: {
+      version: 1,
+      cid: lock.cid,
+      kind: lock.kind === 'password' ? 'password' : 'pin',
+      hint: cleanHint(lock.hint),
+      code: lock.code,
+      recovery: isRecoveryWrap(lock.recovery) ? lock.recovery : null,
+      device: lock.device === true,
+      deviceKey: typeof lock.deviceKey === 'string' ? lock.deviceKey : null,
+      title: typeof lock.title === 'string' ? lock.title.slice(0, 2000) : null
+    },
+    data: n.data
+  }
+}
+
 /** Validates anything that claims to be a note (from disk or from the UI). */
 export function sanitizeNote(raw: unknown): Note {
   if (!raw || typeof raw !== 'object') throw new Error('Invalid note')
@@ -146,7 +259,8 @@ export function sanitizeNote(raw: unknown): Note {
     content: str(n.content),
     createdAt: num(n.createdAt, now),
     updatedAt: num(n.updatedAt, now),
-    ...readMeta(n)
+    ...readMeta(n),
+    lock: null
   }
 }
 
@@ -175,6 +289,7 @@ export function mergeSettings(current: Settings, patch: unknown): Settings {
   if (typeof p.alwaysOnTop === 'boolean') next.alwaysOnTop = p.alwaysOnTop
   if (oneOf(SORT_MODES, p.sort)) next.sort = p.sort
   if (oneOf(VIEW_MODES, p.view)) next.view = p.view
+  if ((RELOCK_CHOICES as readonly unknown[]).includes(p.relockMinutes)) next.relockMinutes = p.relockMinutes as number
   if (p.window && typeof p.window === 'object') {
     const w = p.window as Record<string, unknown>
     next.window = {
@@ -188,7 +303,28 @@ export function mergeSettings(current: Settings, patch: unknown): Settings {
   return next
 }
 
-const isMissing = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT'
+const errorCode = (err: unknown) => (err as NodeJS.ErrnoException)?.code
+const isMissing = (err: unknown) => errorCode(err) === 'ENOENT'
+/** The file system said no (EBUSY, EPERM…), as opposed to "the contents are damaged". */
+const isDiskError = (err: unknown) => /^E[A-Z]+$/.test(errorCode(err) ?? '')
+
+/** Reads JSON, waiting a moment if an antivirus has the file open. Null if there is no file. */
+async function readJson(file: string): Promise<unknown> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return JSON.parse(await fs.readFile(file, 'utf8'))
+    } catch (err) {
+      if (isMissing(err)) return null
+      if (attempt < 6 && RETRY_CODES.has(errorCode(err) ?? '')) {
+        await sleep(40 * (attempt + 1))
+        continue
+      }
+      throw err
+    }
+  }
+}
+
+type OnDisk = { kind: 'plain'; note: Note } | { kind: 'locked'; file: LockedFile }
 
 export class Store {
   readonly root: string
@@ -196,14 +332,21 @@ export class Store {
   private versionsDir: string
   private settingsFile: string
   private libraryFile: string
+  private lockFile: string
+  private device: DeviceKeys
   private locks = new Map<string, Promise<unknown>>()
+  /** Keys of the notes that are unlocked right now. Only ever kept in memory. */
+  private keys = new Map<string, Buffer>()
+  private lockState: LockState = { recoveryPub: null, oldRecoveryPubs: [], attempts: {} }
 
-  constructor(root: string) {
+  constructor(root: string, device: DeviceKeys) {
     this.root = root
+    this.device = device
     this.notesDir = join(root, 'notes')
     this.versionsDir = join(root, 'versions')
     this.settingsFile = join(root, 'settings.json')
     this.libraryFile = join(root, 'library.json')
+    this.lockFile = join(root, 'lock.json')
   }
 
   async init(): Promise<void> {
@@ -215,11 +358,44 @@ export class Store {
         if (name.endsWith('.tmp')) await fs.rm(join(dir, name), { force: true }).catch(() => {})
       }
     }
+    await this.finishInterruptedLocks()
+    const raw = (await readJson(this.lockFile).catch(() => null)) as Partial<LockState> | null
+    if (raw) {
+      this.lockState = {
+        recoveryPub: typeof raw.recoveryPub === 'string' ? raw.recoveryPub : null,
+        oldRecoveryPubs: Array.isArray(raw.oldRecoveryPubs) ? raw.oldRecoveryPubs.filter((x) => typeof x === 'string') : [],
+        attempts: raw.attempts && typeof raw.attempts === 'object' ? raw.attempts : {}
+      }
+    }
   }
 
-  private notePath(id: string): string {
+  /**
+   * Locking writes the encrypted file first and removes the readable one after. If the app
+   * was killed in between, both exist: the encrypted one counts, the readable one must go.
+   */
+  private async finishInterruptedLocks(): Promise<void> {
+    for (const name of await fs.readdir(this.notesDir)) {
+      if (!name.endsWith('.locked')) continue
+      const id = name.slice(0, -'.locked'.length)
+      if (!NOTE_ID.test(id)) continue
+      try {
+        sanitizeLocked(await readJson(this.path(id, 'locked')))
+      } catch {
+        continue // never throw the readable copy away when the encrypted one is damaged
+      }
+      await fs.rm(this.path(id, 'json'), { force: true }).catch(() => {})
+      await fs.rm(this.versionsPath(id, 'json'), { force: true }).catch(() => {})
+    }
+  }
+
+  private path(id: string, ext: 'json' | 'locked'): string {
     if (!NOTE_ID.test(id)) throw new Error('Invalid note id')
-    return join(this.notesDir, `${id}.json`)
+    return join(this.notesDir, `${id}.${ext}`)
+  }
+
+  private versionsPath(id: string, ext: 'json' | 'locked'): string {
+    if (!NOTE_ID.test(id)) throw new Error('Invalid note id')
+    return join(this.versionsDir, `${id}.${ext}`)
   }
 
   /** Moves an unreadable file aside instead of deleting it, so nothing is ever lost silently. */
@@ -227,11 +403,6 @@ export class Store {
     const dir = join(this.root, 'damaged')
     await fs.mkdir(dir, { recursive: true })
     await fs.rename(file, join(dir, `${Date.now()}-${basename(file)}`)).catch(() => {})
-  }
-
-  private versionsPath(id: string): string {
-    if (!NOTE_ID.test(id)) throw new Error('Invalid note id')
-    return join(this.versionsDir, `${id}.json`)
   }
 
   /** Runs jobs for the same note one after another, so they never mix. */
@@ -247,37 +418,80 @@ export class Store {
     return run
   }
 
-  private async readNote(id: string): Promise<Note | null> {
-    try {
-      return sanitizeNote(JSON.parse(await fs.readFile(this.notePath(id), 'utf8')))
-    } catch (err) {
-      if (isMissing(err)) return null
-      throw err
+  private async read(id: string): Promise<OnDisk | null> {
+    const locked = await readJson(this.path(id, 'locked'))
+    if (locked !== null) return { kind: 'locked', file: sanitizeLocked(locked) }
+    const plain = await readJson(this.path(id, 'json'))
+    return plain === null ? null : { kind: 'plain', note: sanitizeNote(plain) }
+  }
+
+  private writePlain(note: Note): Promise<void> {
+    const { lock: _none, ...data } = note
+    return writeAtomic(this.path(note.id, 'json'), JSON.stringify(data, null, 2))
+  }
+
+  private writeLocked(file: LockedFile): Promise<void> {
+    return writeAtomic(this.path(file.id, 'locked'), JSON.stringify(file, null, 2))
+  }
+
+  /** The note as the overview may see it: without its text, and without a secret title. */
+  private redacted(file: LockedFile): Note {
+    return { ...this.describe(file), title: file.lock.title ?? '', content: '' }
+  }
+
+  private describe(file: LockedFile): Note {
+    const { lock, data: _data, ...rest } = file
+    const info: NoteLock = {
+      kind: lock.kind,
+      hint: lock.hint,
+      device: lock.device,
+      recovery: lock.recovery !== null,
+      showTitle: lock.title !== null,
+      open: false
     }
+    return { ...rest, title: '', content: '', lock: info }
   }
 
-  private writeNote(note: Note): Promise<void> {
-    return writeAtomic(this.notePath(note.id), JSON.stringify(note, null, 2))
+  private decryptNote(file: LockedFile, key: Buffer): Note {
+    const text = JSON.parse(decrypt(key, file.data, `${file.lock.cid}:note`).toString('utf8'))
+    const note = this.describe(file)
+    return { ...note, title: str(text.title), content: str(text.content), lock: { ...note.lock!, open: true } }
   }
 
-  /** All notes, including the ones in the trash. Notes past their 30 days are removed here. */
+  private encryptText = (cid: string, key: Buffer, title: string, content: string) =>
+    encrypt(key, JSON.stringify({ title, content }), `${cid}:note`)
+
+  // ----- notes -----
+
+  /**
+   * All notes, including the ones in the trash. Notes past their 30 days are removed here.
+   * Locked notes come without their text.
+   */
   async listNotes(): Promise<Note[]> {
-    const names = (await fs.readdir(this.notesDir)).filter((n) => n.endsWith('.json'))
+    const ids = new Set<string>()
+    for (const name of await fs.readdir(this.notesDir)) {
+      const m = /^(.+)\.(json|locked)$/.exec(name)
+      if (m && NOTE_ID.test(m[1])) ids.add(m[1])
+    }
     const expired = Date.now() - TRASH_DAYS * 86_400_000
     const notes = await Promise.all(
-      names.map(async (name) => {
-        const file = join(this.notesDir, name)
+      [...ids].map(async (id) => {
         try {
-          const note = sanitizeNote(JSON.parse(await fs.readFile(file, 'utf8')))
+          const found = await this.read(id)
+          if (!found) return null
+          const note = found.kind === 'plain' ? found.note : this.redacted(found.file)
           if (note.deletedAt !== null && note.deletedAt < expired) {
-            await this.deleteNote(note.id)
+            await this.deleteNote(id)
             return null
           }
           return note
         } catch (err) {
-          if (isMissing(err)) return null
-          console.error('Could not read note', file, err)
-          await this.quarantine(file)
+          console.error('Could not read note', id, err)
+          // Only set aside files that are really damaged, not ones another program is holding.
+          if (!isDiskError(err)) {
+            const locked = await fs.stat(this.path(id, 'locked')).then(() => true, () => false)
+            await this.quarantine(this.path(id, locked ? 'locked' : 'json'))
+          }
           return null
         }
       })
@@ -285,40 +499,74 @@ export class Store {
     return notes.filter((n): n is Note => n !== null)
   }
 
+  /** Saves the text. For a locked note this only works while it is unlocked. */
   saveNote(note: Note, options: SaveOptions = {}): Promise<Note> {
     return this.exclusive(note.id, async () => {
-      const old = await this.readNote(note.id)
-      if (old) await this.keepVersion(old, note, options.snapshot === true)
-      await this.writeNote(note)
+      const old = await this.read(note.id)
+      if (old?.kind === 'locked') {
+        const key = this.keys.get(note.id)
+        if (!key) throw new Error('Note is locked')
+        const { file } = old
+        await this.keepVersion(this.decryptNote(file, key), note, options.snapshot === true, { cid: file.lock.cid, key })
+        const next: LockedFile = {
+          ...file,
+          ...readMeta({ ...note }),
+          updatedAt: note.updatedAt,
+          lock: { ...file.lock, title: file.lock.title === null ? null : note.title },
+          data: this.encryptText(file.lock.cid, key, note.title, note.content)
+        }
+        await this.writeLocked(next)
+        return this.redacted(next)
+      }
+      if (old) await this.keepVersion(old.note, note, options.snapshot === true)
+      await this.writePlain(note)
       return note
     })
   }
 
   updateMeta(id: string, patch: unknown): Promise<Note> {
     return this.exclusive(id, async () => {
-      const old = await this.readNote(id)
+      const old = await this.read(id)
       if (!old) throw new Error('Note not found')
       const p = (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>
-      const note: Note = { ...old, ...readMeta({ ...old, ...p }) }
-      await this.writeNote(note)
+      if (old.kind === 'locked') {
+        const file: LockedFile = { ...old.file, ...readMeta({ ...old.file, ...p }) }
+        await this.writeLocked(file)
+        return this.redacted(file)
+      }
+      const note: Note = { ...old.note, ...readMeta({ ...old.note, ...p }) }
+      await this.writePlain(note)
       return note
     })
   }
 
   deleteNote(id: string): Promise<void> {
     return this.exclusive(id, async () => {
-      await fs.rm(this.versionsPath(id), { force: true })
-      await fs.rm(this.notePath(id), { force: true })
+      for (const ext of ['json', 'locked'] as const) {
+        await fs.rm(this.versionsPath(id, ext), { force: true })
+        await fs.rm(this.path(id, ext), { force: true })
+      }
+      this.forgetKey(id)
     })
   }
 
   // ----- version history -----
 
-  /** Newest first. */
+  /** Newest first. For a locked note this only works while it is unlocked. */
   async listVersions(id: string): Promise<NoteVersion[]> {
-    const file = this.versionsPath(id)
+    const found = await this.read(id)
+    if (found?.kind !== 'locked') return this.readVersions(id)
+    const key = this.keys.get(id)
+    if (!key) throw new Error('Note is locked')
+    return this.readVersions(id, { cid: found.file.lock.cid, key })
+  }
+
+  private async readVersions(id: string, secret?: { cid: string; key: Buffer }): Promise<NoteVersion[]> {
+    const file = this.versionsPath(id, secret ? 'locked' : 'json')
     try {
-      const raw: unknown = JSON.parse(await fs.readFile(file, 'utf8'))
+      let raw = await readJson(file)
+      if (raw === null) return []
+      if (secret) raw = JSON.parse(decrypt(secret.key, str((raw as any).data), `${secret.cid}:versions`).toString('utf8'))
       if (!Array.isArray(raw)) throw new Error('Invalid version file')
       return raw.map((v) => ({
         id: str(v?.id),
@@ -328,16 +576,24 @@ export class Store {
         content: str(v?.content)
       }))
     } catch (err) {
-      if (!isMissing(err)) await this.quarantine(file)
+      if (isDiskError(err)) throw err // the file is fine, it just cannot be read right now
+      await this.quarantine(file)
       return []
     }
   }
 
+  private writeVersions(id: string, versions: NoteVersion[], secret?: { cid: string; key: Buffer }): Promise<void> {
+    const json = JSON.stringify(versions)
+    return secret
+      ? writeAtomic(this.versionsPath(id, 'locked'), JSON.stringify({ data: encrypt(secret.key, json, `${secret.cid}:versions`) }))
+      : writeAtomic(this.versionsPath(id, 'json'), json)
+  }
+
   /** Keeps the text that is about to be replaced, if it is worth keeping. */
-  private async keepVersion(old: Note, next: Note, force: boolean): Promise<void> {
+  private async keepVersion(old: Note, next: Note, force: boolean, secret?: { cid: string; key: Buffer }): Promise<void> {
     if (old.title === next.title && old.content === next.content) return
     if (!old.title.trim() && !old.content.trim()) return
-    const versions = await this.listVersions(old.id)
+    const versions = await this.readVersions(old.id, secret)
     const last = versions[0]
     if (last && last.title === old.title && last.content === old.content) return
     // A big chunk of text disappearing at once is always worth a copy.
@@ -350,16 +606,218 @@ export class Store {
       title: old.title,
       content: old.content
     }
-    await writeAtomic(this.versionsPath(old.id), JSON.stringify([version, ...versions].slice(0, MAX_VERSIONS)))
+    await this.writeVersions(old.id, [version, ...versions].slice(0, MAX_VERSIONS), secret)
+  }
+
+  // ----- locking -----
+
+  get hasRecoveryKey(): boolean {
+    return this.lockState.recoveryPub !== null
+  }
+
+  private saveLockState = () => queuedWrite(this.lockFile, JSON.stringify(this.lockState, null, 2))
+
+  private rememberKey(id: string, key: Buffer): void {
+    if (this.keys.get(id) !== key) this.forgetKey(id)
+    this.keys.set(id, key)
+  }
+
+  private forgetKey(id: string): void {
+    this.keys.get(id)?.fill(0)
+    this.keys.delete(id)
+  }
+
+  /** Locks a note again: forgets its key, after any save that is still running. */
+  relock(id: string): Promise<void> {
+    return this.exclusive(id, async () => this.forgetKey(id))
+  }
+
+  async relockAll(): Promise<void> {
+    await Promise.all([...this.keys.keys()].map((id) => this.relock(id)))
+  }
+
+  /** Makes a new recovery key. Notes that are locked already switch to it when next unlocked. */
+  async newRecoveryKey(): Promise<string> {
+    const { text, pub } = createRecoveryKey()
+    if (this.lockState.recoveryPub) this.lockState.oldRecoveryPubs.push(this.lockState.recoveryPub)
+    this.lockState.recoveryPub = pub
+    await this.saveLockState()
+    return text
+  }
+
+  lockNote(id: string, options: LockOptions): Promise<{ note: Note; recoveryKey: string | null }> {
+    return this.exclusive(id, async () => {
+      const found = await this.read(id)
+      if (found?.kind !== 'plain') throw new Error('Nothing to lock')
+      if (!codeIsValid(options.kind, options.code) || hintGivesAway(options.hint, options.code)) throw new Error('Invalid code')
+      const { note } = found
+      const recoveryKey = options.recovery && !this.hasRecoveryKey ? await this.newRecoveryKey() : null
+
+      const key = newKey()
+      const cid = newCryptoId()
+      const device = options.device && (await this.device.available())
+      const file: LockedFile = {
+        id,
+        createdAt: note.createdAt,
+        updatedAt: note.updatedAt,
+        ...readMeta({ ...note }),
+        lock: {
+          version: 1,
+          cid,
+          kind: options.kind,
+          hint: cleanHint(options.hint),
+          code: await wrapWithCode(key, options.code, cid),
+          recovery: options.recovery ? sealToRecovery(key, this.lockState.recoveryPub!, cid) : null,
+          device,
+          deviceKey: device ? this.device.protect(key) : null,
+          title: options.showTitle ? note.title : null
+        },
+        data: this.encryptText(cid, key, note.title, note.content)
+      }
+      // Encrypted files first, and proven readable, before the readable ones are removed.
+      const versions = await this.readVersions(id)
+      if (versions.length) await this.writeVersions(id, versions, { cid, key })
+      await this.writeLocked(file)
+      const check = this.decryptNote(sanitizeLocked(await readJson(this.path(id, 'locked'))), key)
+      if (check.title !== note.title || check.content !== note.content) throw new Error('Encryption check failed')
+      await fs.rm(this.path(id, 'json'), { force: true })
+      await fs.rm(this.versionsPath(id, 'json'), { force: true })
+      this.rememberKey(id, key)
+      return { note: check, recoveryKey }
+    })
+  }
+
+  private async lockedFile(id: string): Promise<LockedFile> {
+    const found = await this.read(id)
+    if (found?.kind !== 'locked') throw new Error('Note is not locked')
+    return found.file
+  }
+
+  /** After getting in, by whichever way: bring the other ways in up to date. */
+  private async finishUnlock(file: LockedFile, key: Buffer): Promise<UnlockResult> {
+    const note = this.decryptNote(file, key)
+    this.rememberKey(file.id, key)
+    if (this.lockState.attempts[file.id]) {
+      delete this.lockState.attempts[file.id]
+      await this.saveLockState()
+    }
+    const { lock } = file
+    const next = { ...lock }
+    // A note that came from another computer (backup) gets this computer's protection now.
+    if (lock.device && (!lock.deviceKey || !this.device.unprotect(lock.deviceKey)) && (await this.device.available())) {
+      next.deviceKey = this.device.protect(key)
+    }
+    const { recoveryPub, oldRecoveryPubs } = this.lockState
+    if (lock.recovery && recoveryPub && oldRecoveryPubs.includes(lock.recovery.pub)) next.recovery = sealToRecovery(key, recoveryPub, lock.cid)
+    if (next.deviceKey !== lock.deviceKey || next.recovery !== lock.recovery) await this.writeLocked({ ...file, lock: next })
+    return { ok: true, note }
+  }
+
+  unlockWithCode(id: string, code: string): Promise<UnlockResult> {
+    return this.exclusive(id, async () => {
+      const file = await this.lockedFile(id)
+      const tries = this.lockState.attempts[id] ?? { count: 0, until: 0 }
+      const wait = Math.ceil((tries.until - Date.now()) / 1000)
+      if (wait > 0) return { ok: false, reason: 'wait', seconds: Math.min(wait, 900) }
+      const key = await unwrapWithCode(file.lock.code, code, file.lock.cid)
+      if (key) return this.finishUnlock(file, key)
+      // After 5 wrong codes: wait 30 s, then 1 min, 2 min… up to 15 minutes.
+      const count = tries.count + 1
+      const seconds = count < FREE_ATTEMPTS ? 0 : Math.min(900, 30 * 2 ** (count - FREE_ATTEMPTS))
+      this.lockState.attempts[id] = { count, until: seconds ? Date.now() + seconds * 1000 : 0 }
+      await this.saveLockState()
+      return seconds ? { ok: false, reason: 'wait', seconds } : { ok: false, reason: 'wrong' }
+    })
+  }
+
+  /** The caller must have checked the user with the operating system first. */
+  unlockWithDeviceKey(id: string): Promise<UnlockResult> {
+    return this.exclusive(id, async () => {
+      const file = await this.lockedFile(id)
+      const key = file.lock.device && file.lock.deviceKey ? this.device.unprotect(file.lock.deviceKey) : null
+      if (!key) return { ok: false, reason: 'unavailable' }
+      try {
+        return await this.finishUnlock(file, key)
+      } catch {
+        return { ok: false, reason: 'unavailable' }
+      }
+    })
+  }
+
+  async canUseDeviceKey(id: string): Promise<boolean> {
+    const { lock } = await this.lockedFile(id)
+    return lock.device && lock.deviceKey !== null && this.device.unprotect(lock.deviceKey) !== null
+  }
+
+  unlockWithRecovery(id: string, text: string): Promise<UnlockResult> {
+    return this.exclusive(id, async () => {
+      const file = await this.lockedFile(id)
+      if (!file.lock.recovery) return { ok: false, reason: 'unavailable' }
+      const key = openWithRecovery(file.lock.recovery, text, file.lock.cid)
+      return key ? this.finishUnlock(file, key) : { ok: false, reason: 'wrong' }
+    })
+  }
+
+  /** The file and key of a note that is unlocked right now. */
+  private async unlocked(id: string): Promise<{ file: LockedFile; key: Buffer }> {
+    const file = await this.lockedFile(id)
+    const key = this.keys.get(id)
+    if (!key) throw new Error('Note is locked')
+    return { file, key }
+  }
+
+  changeCode(id: string, kind: LockKind, code: string, hint: string): Promise<Note> {
+    return this.exclusive(id, async () => {
+      const { file, key } = await this.unlocked(id)
+      if (!codeIsValid(kind, code) || hintGivesAway(hint, code)) throw new Error('Invalid code')
+      const next: LockedFile = { ...file, lock: { ...file.lock, kind, hint: cleanHint(hint), code: await wrapWithCode(key, code, file.lock.cid) } }
+      await this.writeLocked(next)
+      return this.decryptNote(next, key)
+    })
+  }
+
+  updateLock(id: string, patch: Partial<Pick<NoteLock, 'device' | 'recovery' | 'showTitle'>>): Promise<{ note: Note; recoveryKey: string | null }> {
+    return this.exclusive(id, async () => {
+      const { file, key } = await this.unlocked(id)
+      const lock = { ...file.lock }
+      let recoveryKey: string | null = null
+      if (typeof patch.device === 'boolean') {
+        lock.device = patch.device && (await this.device.available())
+        lock.deviceKey = lock.device ? this.device.protect(key) : null
+      }
+      if (patch.recovery === false) lock.recovery = null
+      if (patch.recovery === true) {
+        if (!this.hasRecoveryKey) recoveryKey = await this.newRecoveryKey()
+        lock.recovery = sealToRecovery(key, this.lockState.recoveryPub!, lock.cid)
+      }
+      if (typeof patch.showTitle === 'boolean') lock.title = patch.showTitle ? this.decryptNote(file, key).title : null
+      const next: LockedFile = { ...file, lock }
+      await this.writeLocked(next)
+      return { note: this.decryptNote(next, key), recoveryKey }
+    })
+  }
+
+  removeLock(id: string): Promise<Note> {
+    return this.exclusive(id, async () => {
+      const { file, key } = await this.unlocked(id)
+      const note: Note = { ...this.decryptNote(file, key), lock: null }
+      const versions = await this.readVersions(id, { cid: file.lock.cid, key })
+      if (versions.length) await this.writeVersions(id, versions)
+      await this.writePlain(note)
+      await fs.rm(this.path(id, 'locked'), { force: true })
+      await fs.rm(this.versionsPath(id, 'locked'), { force: true })
+      this.forgetKey(id)
+      return note
+    })
   }
 
   // ----- folders & manual order -----
 
   async loadLibrary(): Promise<Library> {
     try {
-      return sanitizeLibrary(JSON.parse(await fs.readFile(this.libraryFile, 'utf8')))
+      return sanitizeLibrary(await readJson(this.libraryFile))
     } catch (err) {
-      if (!isMissing(err)) await this.quarantine(this.libraryFile)
+      if (!isDiskError(err)) await this.quarantine(this.libraryFile)
       return { folders: [], order: [] }
     }
   }
@@ -372,9 +830,9 @@ export class Store {
 
   async loadSettings(): Promise<Settings> {
     try {
-      return mergeSettings(DEFAULT_SETTINGS, JSON.parse(await fs.readFile(this.settingsFile, 'utf8')))
+      return mergeSettings(DEFAULT_SETTINGS, await readJson(this.settingsFile))
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') await this.quarantine(this.settingsFile)
+      if (!isDiskError(err)) await this.quarantine(this.settingsFile)
       return { ...DEFAULT_SETTINGS }
     }
   }

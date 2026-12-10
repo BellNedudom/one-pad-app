@@ -1309,6 +1309,233 @@ html.platform-mac .editor-bar {
   opacity: 0.6;
 }
 
+/* ---------- locked notes ---------- */
+
+.title-lock {
+  margin-right: 6px;
+  vertical-align: -2px;
+  color: var(--text-3);
+}
+.locked-preview {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 6px 0 2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 9px;
+}
+.locked-preview span {
+  height: 9px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--text-3), color-mix(in srgb, var(--accent) 60%, var(--text-3)), var(--text-3));
+  opacity: 0.45;
+  filter: blur(5px);
+}
+.locked-preview i {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  background: var(--glass-strong);
+  box-shadow: var(--shadow-card);
+}
+.view-list .locked-preview,
+.view-compact .locked-preview {
+  display: none;
+}
+.view-grid .locked .title-lock {
+  display: none;
+}
+
+.lock-sheet {
+  width: min(400px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  padding: 26px 24px 20px;
+  text-align: center;
+  scrollbar-width: none;
+}
+.lock-sheet h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.lock-sub {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  color: var(--text-2);
+}
+.padlock {
+  width: 60px;
+  height: 60px;
+  margin: 0 auto 12px;
+  border-radius: 19px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 75%, #fff), var(--accent));
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--accent) 35%, transparent);
+  transition: background 0.3s;
+}
+.padlock.open {
+  background: linear-gradient(150deg, color-mix(in srgb, var(--success) 75%, #fff), var(--success));
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--success) 35%, transparent);
+}
+.padlock.key {
+  background: linear-gradient(150deg, #ffc24d, #ff9500);
+  box-shadow: 0 8px 20px rgba(255, 149, 0, 0.35);
+}
+.lock-sheet .segmented {
+  display: flex;
+  margin-bottom: 12px;
+}
+.lock-sheet .segmented button {
+  flex: 1;
+}
+.code-fields {
+  display: grid;
+  gap: 8px;
+}
+.code-field {
+  position: relative;
+}
+.code-field input,
+.text-field {
+  width: 100%;
+  height: 46px;
+  padding: 0 44px;
+  border: 0;
+  outline: 0;
+  border-radius: 14px;
+  text-align: center;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--field);
+  transition: box-shadow 0.15s;
+}
+.code-field input:focus,
+.text-field:focus {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.code-field.pin input:not(:placeholder-shown) {
+  font-size: 24px;
+  letter-spacing: 0.35em;
+}
+.code-field input::placeholder,
+.text-field::placeholder {
+  color: var(--text-3);
+}
+.code-field input:disabled {
+  opacity: 0.5;
+}
+.text-field.hint {
+  height: 38px;
+  font-size: 14px;
+}
+.code-field .eye {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-3);
+}
+.code-field .eye:hover,
+.code-field .eye.on {
+  color: var(--accent);
+}
+.text-field.mono {
+  padding: 0 12px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 13px;
+}
+.lock-note {
+  min-height: 20px;
+  margin: 8px 4px 12px;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+.lock-note.error {
+  color: var(--danger);
+}
+.lock-note.good {
+  color: var(--success);
+}
+.lock-warning {
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border-radius: 13px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.lock-sheet .settings-group {
+  text-align: left;
+}
+.settings-row.disabled {
+  opacity: 0.55;
+}
+.lock-sheet .settings-group + .dialog-actions,
+.lock-warning + .dialog-actions {
+  margin-top: 14px;
+}
+.btn.wide,
+.btn.span {
+  width: 100%;
+}
+.btn.span {
+  grid-column: 1 / -1;
+}
+.btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.link-btn.center {
+  display: block;
+  margin: 12px auto 0;
+  font-size: 13.5px;
+}
+.or {
+  margin: 10px 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+.recovery-form {
+  display: grid;
+  gap: 8px;
+}
+/* Above every other sheet: the recovery key is shown only once. */
+.recovery-layer .scrim {
+  z-index: 70;
+}
+.recovery-key {
+  display: block;
+  margin: 0 0 14px;
+  padding: 14px;
+  border-radius: 14px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 17px;
+  line-height: 1.8;
+  letter-spacing: 0.04em;
+  word-break: break-word;
+  user-select: text;
+  background: var(--field);
+}
+
 /* ---------- toast ---------- */
 
 .toast-layer {

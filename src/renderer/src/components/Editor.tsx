@@ -24,14 +24,17 @@ import { countChars, countWords, formatDate, isNoteEmpty } from '../lib/text'
 import { IconButton, Segmented, Stepper } from './Controls'
 import { Dialog } from './Dialog'
 import { HistorySheet } from './HistorySheet'
-import { CheckIcon, ChevronLeftIcon, ClockIcon, PinIcon, RedoIcon, TextFormatIcon, TrashIcon, UndoIcon } from './Icons'
+import { CheckIcon, ChevronLeftIcon, ClockIcon, LockIcon, PinIcon, RedoIcon, TextFormatIcon, TrashIcon, UndoIcon } from './Icons'
 import { ColorPicker, TagEditor } from './Labels'
+import { ManageLockSheet, SetLockSheet } from './Lock'
 import { useOutsideClick } from './Menu'
 
 export interface EditorHandle {
   /** Saves or discards as needed before leaving. Resolves to false if the user cancelled. */
   prepareLeave(): Promise<boolean>
   save(): Promise<boolean>
+  /** Saves no matter what the auto-save setting is, without asking. Used when a note locks itself. */
+  saveForLock(): Promise<boolean>
   undo(): void
   redo(): void
 }
@@ -59,6 +62,9 @@ interface EditorProps {
   /** Deletes a note for good (used for notes that were never really written). */
   onRemove(id: string): Promise<void>
   onToast(text: string): void
+  /** The note was locked, its lock changed, or the lock was removed. */
+  onLockChanged(note: Note): void
+  onRecoveryKey(text: string): void
   /** Ask the app to close the editor (runs prepareLeave). */
   onBack(): void
   /** Move this (already saved) note to the trash and close the editor. */
@@ -86,6 +92,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
   const [popover, setPopover] = useState(false)
   const [unsavedOpen, setUnsavedOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [lockOpen, setLockOpen] = useState(false)
   const [, rerender] = useReducer((x: number) => x + 1, 0)
 
   const savedRef = useRef<Note | null>(isNew ? null : note)
@@ -316,8 +323,23 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
     if (await save({ snapshot: true })) propsRef.current.onToast(t.versionRestored)
   }
 
+  // ----- locking -----
+  const openLock = async () => {
+    if (await save()) setLockOpen(savedRef.current !== null)
+  }
+  const lockChanged = (next: Note) => {
+    if (savedRef.current) savedRef.current = { ...savedRef.current, lock: next.lock }
+    rerender()
+    propsRef.current.onLockChanged(next)
+  }
+
   useImperativeHandle(ref, () => ({
     prepareLeave,
+    saveForLock: async () => {
+      if (unsavedResolve.current) answerUnsaved('cancel')
+      await leaving.current
+      return save()
+    },
     save: async () => {
       history.current.seal()
       return save()
@@ -389,6 +411,9 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
           </IconButton>
           <IconButton label={prefs.pinned ? t.unpin : t.pin} active={prefs.pinned} onClick={() => updatePrefs({ pinned: !prefs.pinned })}>
             <PinIcon />
+          </IconButton>
+          <IconButton label={saved?.lock ? t.lockSettings : t.lockNote} active={!!saved?.lock} onClick={() => void openLock()} disabled={empty}>
+            <LockIcon />
           </IconButton>
           <IconButton label={t.history} onClick={() => setHistoryOpen(true)} disabled={!saved}>
             <ClockIcon />
@@ -468,6 +493,34 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
           { label: t.cancel, onClick: () => answerUnsaved('cancel') }
         ]}
       />
+      <AnimatePresence>
+        {lockOpen && saved && !saved.lock && (
+          <SetLockSheet
+            key="set"
+            note={saved}
+            onRecoveryKey={props.onRecoveryKey}
+            onClose={() => setLockOpen(false)}
+            onLocked={(next) => {
+              lockChanged(next)
+              setLockOpen(false)
+              props.onToast(t.noteLocked)
+            }}
+          />
+        )}
+        {lockOpen && saved?.lock && (
+          <ManageLockSheet
+            key="manage"
+            note={saved}
+            onChanged={lockChanged}
+            onRecoveryKey={props.onRecoveryKey}
+            onLockNow={() => {
+              setLockOpen(false)
+              props.onBack()
+            }}
+            onClose={() => setLockOpen(false)}
+          />
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {historyOpen && (
           <HistorySheet noteId={note.id} fontFamily={fontCss(fontId)} onRestore={(v) => void restoreVersion(v)} onClose={() => setHistoryOpen(false)} />

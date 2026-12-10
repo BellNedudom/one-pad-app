@@ -132,6 +132,26 @@ export const RestoreIcon = (p: P) => (
     <path d="M9 8 4.5 12.5 9 17M5 12.5h9.5a5 5 0 0 0 0-10H12" />
   </Svg>
 )
+export const LockIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M7.8 10.5h8.4a2.3 2.3 0 0 1 2.3 2.3v4.9a2.3 2.3 0 0 1-2.3 2.3H7.8a2.3 2.3 0 0 1-2.3-2.3v-4.9a2.3 2.3 0 0 1 2.3-2.3z" />
+  </Svg>
+)
+export const KeyIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M12.2 11.8 20 4M17 7l2.4 2.4M14.6 9.4l1.6 1.6M12.6 15a4.3 4.3 0 1 1-8.6 0 4.3 4.3 0 0 1 8.6 0z" />
+  </Svg>
+)
+export const ShieldIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.4 7 9 4.1-1.6 7-4.7 7-9V6zM9 12l2.2 2.2L15.2 10" />
+  </Svg>
+)
+export const EyeIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M2.8 12S6 5.8 12 5.8 21.2 12 21.2 12 18 18.2 12 18.2 2.8 12 2.8 12zM14.6 12a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0z" />
+  </Svg>
+)
 export const MinusIcon = (p: P) => (
   <Svg {...p} strokeWidth={2.2}>
     <path d="M5 12h14" />
