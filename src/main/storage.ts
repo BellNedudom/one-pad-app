@@ -16,7 +16,7 @@
 
 import { promises as fs, openSync, writeSync, fsyncSync, closeSync, renameSync, rmSync, mkdirSync } from 'fs'
 import { join, dirname, basename } from 'path'
-import { randomBytes } from 'crypto'
+import { randomBytes, randomUUID } from 'crypto'
 import {
   COLOR_IDS,
   DEFAULT_SETTINGS,
@@ -43,7 +43,7 @@ import type {
   Settings,
   UnlockResult
 } from '../shared/types'
-import { HINT_MAX, hintGivesAway, PASSWORD_MIN, PIN_MAX, PIN_MIN, RELOCK_CHOICES } from '../shared/types'
+import { HINT_MAX, hintGivesAway, PASSWORD_MIN, PIN_MAX, PIN_MIN, QUICK_SHORTCUTS, RELOCK_CHOICES } from '../shared/types'
 import {
   createRecoveryKey,
   decrypt,
@@ -199,6 +199,17 @@ export interface DeviceKeys {
   available(): Promise<boolean>
 }
 
+/** One note inside a backup file. Locked notes stay encrypted. */
+export type BackupItem =
+  | { type: 'plain'; note: Note; versions: NoteVersion[] }
+  | { type: 'locked'; file: LockedFile; versions: string | null }
+
+export interface BackupData {
+  items: BackupItem[]
+  library: Library
+  recoveryPub: string | null
+}
+
 interface LockState {
   recoveryPub: string | null
   /** Public halves of recovery keys that were replaced on this computer. */
@@ -290,6 +301,11 @@ export function mergeSettings(current: Settings, patch: unknown): Settings {
   if (oneOf(SORT_MODES, p.sort)) next.sort = p.sort
   if (oneOf(VIEW_MODES, p.view)) next.view = p.view
   if ((RELOCK_CHOICES as readonly unknown[]).includes(p.relockMinutes)) next.relockMinutes = p.relockMinutes as number
+  if (oneOf(QUICK_SHORTCUTS, p.quickShortcut)) next.quickShortcut = p.quickShortcut
+  for (const key of ['runInBackground', 'launchAtLogin', 'trayNoticeShown'] as const) {
+    const v = p[key]
+    if (typeof v === 'boolean') next[key] = v
+  }
   if (p.window && typeof p.window === 'object') {
     const w = p.window as Record<string, unknown>
     next.window = {
@@ -323,6 +339,15 @@ async function readJson(file: string): Promise<unknown> {
     }
   }
 }
+
+const cleanVersions = (raw: unknown): NoteVersion[] =>
+  (Array.isArray(raw) ? raw : []).slice(0, MAX_VERSIONS).map((v) => ({
+    id: str(v?.id),
+    savedAt: num(v?.savedAt, 0),
+    keptAt: num(v?.keptAt, 0),
+    title: str(v?.title),
+    content: str(v?.content)
+  }))
 
 type OnDisk = { kind: 'plain'; note: Note } | { kind: 'locked'; file: LockedFile }
 
@@ -568,13 +593,7 @@ export class Store {
       if (raw === null) return []
       if (secret) raw = JSON.parse(decrypt(secret.key, str((raw as any).data), `${secret.cid}:versions`).toString('utf8'))
       if (!Array.isArray(raw)) throw new Error('Invalid version file')
-      return raw.map((v) => ({
-        id: str(v?.id),
-        savedAt: num(v?.savedAt, 0),
-        keptAt: num(v?.keptAt, 0),
-        title: str(v?.title),
-        content: str(v?.content)
-      }))
+      return cleanVersions(raw)
     } catch (err) {
       if (isDiskError(err)) throw err // the file is fine, it just cannot be read right now
       await this.quarantine(file)
@@ -809,6 +828,95 @@ export class Store {
       this.forgetKey(id)
       return note
     })
+  }
+
+  // ----- export, backup, import -----
+
+  /** The text of a note, for exporting. A locked note must be unlocked. */
+  async textOf(id: string): Promise<{ title: string; content: string }> {
+    const found = await this.read(id)
+    if (!found) throw new Error('Note not found')
+    if (found.kind === 'plain') return found.note
+    const key = this.keys.get(id)
+    if (!key) throw new Error('Note is locked')
+    return this.decryptNote(found.file, key)
+  }
+
+  async dump(): Promise<BackupData> {
+    const items: BackupItem[] = []
+    for (const { id } of await this.listNotes()) {
+      const item = await this.exclusive(id, async (): Promise<BackupItem | null> => {
+        const found = await this.read(id)
+        if (found?.kind === 'plain') return { type: 'plain', note: found.note, versions: await this.readVersions(id) }
+        if (found?.kind !== 'locked') return null
+        const versions = (await readJson(this.versionsPath(id, 'locked'))) as { data?: unknown } | null
+        // The device key only means something on this computer, so it stays here.
+        const file = { ...found.file, lock: { ...found.file.lock, deviceKey: null } }
+        return { type: 'locked', file, versions: typeof versions?.data === 'string' ? versions.data : null }
+      })
+      if (item) items.push(item)
+    }
+    return { items, library: await this.loadLibrary(), recoveryPub: this.lockState.recoveryPub }
+  }
+
+  /**
+   * Adds the notes of a backup. Nothing that exists is overwritten: a note that is the same
+   * is skipped, and one that has changed since is added next to the current one.
+   */
+  async restore(raw: { items?: unknown; library?: unknown; recoveryPub?: unknown }): Promise<{ added: number; skipped: number }> {
+    if (!Array.isArray(raw.items)) throw new Error('Not a OnePad backup')
+    let added = 0
+    let skipped = 0
+    for (const entry of raw.items as Record<string, any>[]) {
+      try {
+        const item: BackupItem =
+          entry?.type === 'locked'
+            ? { type: 'locked', file: sanitizeLocked(entry.file), versions: typeof entry.versions === 'string' ? entry.versions : null }
+            : { type: 'plain', note: sanitizeNote(entry?.note), versions: cleanVersions(entry?.versions) }
+        const incoming = item.type === 'locked' ? item.file : item.note
+        const current = await this.read(incoming.id)
+        if (current) {
+          const here = current.kind === 'locked' ? current.file : current.note
+          const sameText = current.kind === 'plain' && item.type === 'plain' && current.note.title === item.note.title && current.note.content === item.note.content
+          if (here.updatedAt === incoming.updatedAt || sameText) {
+            // Same note: at most bring it back from the trash.
+            if (here.deletedAt !== null && incoming.deletedAt === null) {
+              await this.updateMeta(incoming.id, { deletedAt: null })
+              added++
+            } else skipped++
+            continue
+          }
+          incoming.id = randomUUID()
+        }
+        // The 30 days in the trash start again, so an old backup does not lose notes right after importing.
+        if (incoming.deletedAt !== null) incoming.deletedAt = Date.now()
+        await this.exclusive(incoming.id, async () => {
+          if (item.type === 'locked') {
+            if (item.versions) await writeAtomic(this.versionsPath(incoming.id, 'locked'), JSON.stringify({ data: item.versions }))
+            await this.writeLocked(item.file)
+          } else {
+            if (item.versions.length) await this.writeVersions(incoming.id, item.versions)
+            await this.writePlain(item.note)
+          }
+        })
+        added++
+      } catch (err) {
+        console.error('Skipped a note in the backup', err)
+        skipped++
+      }
+    }
+    const mine = await this.loadLibrary()
+    const theirs = sanitizeLibrary(raw.library)
+    await this.saveLibrary({
+      folders: [...mine.folders, ...theirs.folders.filter((f) => !mine.folders.some((m) => m.id === f.id))],
+      order: [...new Set([...mine.order, ...theirs.order])]
+    })
+    // On a new computer the recovery key of the backup simply carries on.
+    if (!this.lockState.recoveryPub && typeof raw.recoveryPub === 'string' && Buffer.from(raw.recoveryPub, 'base64').length === 32) {
+      this.lockState.recoveryPub = raw.recoveryPub
+      await this.saveLockState()
+    }
+    return { added, skipped }
   }
 
   // ----- folders & manual order -----

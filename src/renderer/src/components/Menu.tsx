@@ -27,26 +27,31 @@ export function MenuButton<T extends string>({
   icon,
   value,
   options,
-  onChange
+  onChange,
+  up,
+  disabled
 }: {
   label: string
   icon: ReactNode
   value: T
   options: { value: T; label: string; icon?: ReactNode }[]
   onChange: (v: T) => void
+  /** Open above the button. */
+  up?: boolean
+  disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const ref = useOutsideClick(open, () => setOpen(false))
   useEscape(() => setOpen(false), open)
   return (
     <div className="popover-anchor" ref={ref}>
-      <IconButton label={label} onClick={() => setOpen((v) => !v)} active={open}>
+      <IconButton label={label} onClick={() => setOpen((v) => !v)} active={open} disabled={disabled}>
         {icon}
       </IconButton>
       <AnimatePresence>
         {open && (
           <motion.div
-            className="menu glass-panel"
+            className={`menu glass-panel ${up ? 'up' : ''}`}
             role="menu"
             aria-label={label}
             initial={{ opacity: 0, scale: 0.85, y: -8 }}
@@ -68,7 +73,7 @@ export function MenuButton<T extends string>({
               >
                 {o.icon}
                 <span>{o.label}</span>
-                {o.value === value && <CheckIcon size={14} className="menu-check" />}
+                {o.value === value && value !== '' && <CheckIcon size={14} className="menu-check" />}
               </button>
             ))}
           </motion.div>

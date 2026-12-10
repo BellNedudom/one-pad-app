@@ -403,10 +403,10 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
               {!autoSave && status === 'dirty' && <kbd>{shortcut('S')}</kbd>}
             </motion.span>
           </AnimatePresence>
-          <IconButton label={`${t.undo} (${shortcut('Z')})`} onClick={undo} disabled={!history.current.canUndo}>
+          <IconButton label={`${t.undo} (${shortcut('Z')})`} onClick={undo} disabled={!history.current.canUndo} className="wide-only">
             <UndoIcon />
           </IconButton>
-          <IconButton label={`${t.redo} (${isMac ? shortcut('Z', true) : shortcut('Y')})`} onClick={redo} disabled={!history.current.canRedo}>
+          <IconButton label={`${t.redo} (${isMac ? shortcut('Z', true) : shortcut('Y')})`} onClick={redo} disabled={!history.current.canRedo} className="wide-only">
             <RedoIcon />
           </IconButton>
           <IconButton label={prefs.pinned ? t.unpin : t.pin} active={prefs.pinned} onClick={() => updatePrefs({ pinned: !prefs.pinned })}>

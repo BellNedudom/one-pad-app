@@ -3,11 +3,12 @@
 import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { COLOR_IDS } from '../../shared/types'
-import type { AppInfo, Folder, Library, MenuCommand, Note, NoteMeta, SaveOptions, Settings } from '../../shared/types'
+import type { AppInfo, ExportFormat, Folder, Library, MenuCommand, Note, NoteMeta, SaveOptions, Settings } from '../../shared/types'
 import { Editor, type EditorHandle } from './components/Editor'
 import { Home } from './components/Home'
 import { NO_FILTER, type Filter } from './components/Labels'
 import { RecoveryKeyDialog, SetLockSheet, UnlockSheet } from './components/Lock'
+import { SelectionBar } from './components/SelectionBar'
 import { SettingsSheet } from './components/SettingsSheet'
 import { Toast, useToast } from './components/Toast'
 import { TrashView } from './components/TrashView'
@@ -17,7 +18,7 @@ import { I18nContext, STRINGS } from './lib/i18n'
 import { buildItems, suggestFolderName } from './lib/library'
 import { softSpring, spring } from './lib/motion'
 import { isMac, isWin, modKey } from './lib/platform'
-import { newId, noteMatches, redact, sortNotes } from './lib/text'
+import { blankNote, newId, noteMatches, redact, sortNotes } from './lib/text'
 
 const api = window.onepad
 
@@ -82,6 +83,10 @@ export default function App() {
   const [unlocking, setUnlocking] = useState<Note | null>(null)
   const [locking, setLocking] = useState<Note | null>(null)
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null)
+  /** Notes chosen with "select", or null when not choosing. */
+  const [selected, setSelected] = useState<ReadonlySet<string> | null>(null)
+  /** A locked note that has to be unlocked before exporting. */
+  const [unlockRequest, setUnlockRequest] = useState<{ note: Note; done: (ok: boolean) => void } | null>(null)
   const recoveryShown = useRef(false)
   recoveryShown.current = recoveryKey !== null
   const [filter, setFilter] = useState<Filter>(NO_FILTER)
@@ -107,6 +112,21 @@ export default function App() {
     })
     return api.onSettingsChanged(setSettings)
   }, [])
+
+  // ----- the quick note window -----
+  const openNoteRef = useRef((_id: string) => {})
+  useEffect(() => {
+    const offs = [
+      api.onNoteChanged((note) => putNote(note)),
+      api.onNoteRemoved((id) => setNotes((prev) => prev.filter((n) => n.id !== id))),
+      api.onOpenNote((id) => openNoteRef.current(id))
+    ]
+    return () => offs.forEach((off) => off())
+  }, [])
+  const loaded = settings !== null
+  useEffect(() => {
+    if (loaded) void api.takePendingNote().then((id) => id && setTimeout(() => openNoteRef.current(id), 350))
+  }, [loaded])
 
   // ----- apply appearance -----
   useEffect(() => {
@@ -225,6 +245,87 @@ export default function App() {
   // ----- open / close the editor -----
   const fabOrigin = () => rectOf(fabRef.current, 28)
 
+  /** Opened from the quick note window: leave whatever is on screen first. */
+  openNoteRef.current = async (id: string) => {
+    if (openRef.current?.note.id === id) return
+    if (openRef.current && !(await leaveEditor())) return
+    setTrashOpen(false)
+    setSelected(null)
+    setTimeout(() => {
+      const note = notesRef.current.find((n) => n.id === id)
+      if (note?.lock) setUnlocking(note)
+      else if (note) showNote(note)
+    }, 250)
+  }
+
+  // ----- choosing several notes -----
+  const toggleSelected = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev ?? [])
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+
+  const exportSelected = async (format: ExportFormat) => {
+    const chosen = items.flatMap((i) => (i.kind === 'note' && selected?.has(i.id) ? [i.note] : []))
+    const ready: string[] = []
+    const unlocked: string[] = []
+    for (const note of chosen) {
+      if (note.lock) {
+        const ok = await new Promise<boolean>((done) => setUnlockRequest({ note, done }))
+        setUnlockRequest(null)
+        if (!ok) continue
+        unlocked.push(note.id)
+      }
+      ready.push(note.id)
+    }
+    try {
+      const result = ready.length ? await api.exportNotes(ready, format) : null
+      if (!result) return
+      const skipped = chosen.length - ready.length
+      showToast({ text: t.exported(result.count) + (skipped ? ` · ${t.skippedLocked(skipped)}` : '') })
+      setSelected(null)
+    } catch (e) {
+      console.error(e)
+      showToast({ text: t.actionFailed })
+    } finally {
+      for (const id of unlocked) void api.relockNote(id)
+    }
+  }
+
+  const trashSelected = async () => {
+    const ids = [...(selected ?? [])]
+    setSelected(null)
+    await attempt(Promise.all(ids.map((id) => updateMeta(id, { deletedAt: Date.now() }))))
+    showToast({
+      text: t.trashedCount(ids.length),
+      action: { label: t.undoAction, onClick: () => void attempt(Promise.all(ids.map((id) => updateMeta(id, { deletedAt: null })))) }
+    })
+  }
+
+  const moveSelected = async (to: string | null) => {
+    const ids = [...(selected ?? [])]
+    setSelected(null)
+    if (to === 'new') await createFolder(t.newFolder, ids)
+    else for (const id of ids) await moveToFolder(id, to)
+  }
+
+  // ----- backup -----
+  const backup = () => attempt(api.backup().then((r) => r && showToast({ text: t.backupDone(r.count) })))
+  const importBackup = async () => {
+    try {
+      const r = await api.importBackup()
+      if (!r) return
+      const [n, l] = await Promise.all([api.listNotes(), api.getLibrary()])
+      setNotes(n)
+      setLibrary(l)
+      showToast({ text: t.importDone(r.added, r.skipped) })
+    } catch (e) {
+      console.error(e)
+      showToast({ text: t.importFailed })
+    }
+  }
+
   const openNote = (id: string) => {
     if (openRef.current || trashOpen) return
     const note = notesRef.current.find((n) => n.id === id)
@@ -269,6 +370,7 @@ export default function App() {
   /** Saves and closes the open locked note without asking (nobody is at the keyboard). */
   const lockNow = async (message?: string) => {
     setUnlocking(null)
+    unlockRequest?.done(false)
     const cur = openRef.current
     if (!cur || !notesRef.current.some((n) => n.id === cur.note.id && n.lock)) return
     const editor = editors.current.get(cur.note.id)
@@ -305,23 +407,8 @@ export default function App() {
     setUnlocking(null)
     setLocking(null)
     setTrashOpen(false)
-    const now = Date.now()
-    const note: Note = {
-      id: newId(),
-      title: '',
-      content: '',
-      createdAt: now,
-      updatedAt: now,
-      fontFamily: null,
-      fontSize: null,
-      autoSave: null,
-      pinned: false,
-      color: null,
-      tags: [],
-      folderId: folder?.id ?? null,
-      deletedAt: null,
-      lock: null
-    }
+    setSelected(null)
+    const note = blankNote(folder?.id ?? null)
     setOpen({ note, isNew: true, origin: fabOrigin() })
   }
 
@@ -358,6 +445,7 @@ export default function App() {
   }
   // Esc on the overview leaves the folder (dialogs and the editor sit on top and go first).
   useEscape(leaveFolder, folder !== null && !open && !trashOpen)
+  useEscape(() => setSelected(null), selected !== null && !open && !trashOpen)
 
   const commandRef = useRef(runCommand)
   commandRef.current = runCommand
@@ -383,8 +471,9 @@ export default function App() {
     const offMenu = api.onMenuCommand((cmd) => void commandRef.current(cmd))
     const offClose = api.onCloseRequested(async () => {
       api.closeAck()
-      if (recoveryShown.current) return // the recovery key is shown only once: do not close over it
-      if (await leaveRef.current()) api.closeOk()
+      // The recovery key is shown only once: do not close over it.
+      if (!recoveryShown.current && (await leaveRef.current())) api.closeOk()
+      else api.closeCancel()
     })
     return () => {
       window.removeEventListener('keydown', onKey)
@@ -413,7 +502,8 @@ export default function App() {
     [filter, tagCounts, usedColors]
   )
   const sortMode = settings?.sort ?? 'updated'
-  const searching = deferredQuery.trim() !== '' || activeFilter.tags.length + activeFilter.colors.length > 0
+  // While choosing, notes inside folders are listed directly, just like in search results.
+  const searching = deferredQuery.trim() !== '' || activeFilter.tags.length + activeFilter.colors.length > 0 || selected !== null
   const items = useMemo(() => {
     const { tags, colors } = activeFilter
     const matching = notesHere.filter(
@@ -457,12 +547,30 @@ export default function App() {
                 ungroup: (id) => void ungroup(id),
                 trash: (id) => void trash(id),
                 togglePin: (n) => void attempt(updateMeta(n.id, { pinned: !n.pinned })),
+                select: toggleSelected,
                 lock: (id) => setLocking(notes.find((n) => n.id === id) ?? null),
                 reorder,
                 combine: (a, b) => void combine(a, b),
                 moveToFolder: (id, to) => void moveToFolder(id, to),
                 moveToNewFolder: (id) => void createFolder(t.newFolder, [id])
               }}
+              selected={selected}
+              onSelectMode={() => setSelected(selected ? null : new Set())}
+              selectionBar={
+                selected && (
+                  <SelectionBar
+                    key="selection"
+                    count={selected.size}
+                    total={items.length}
+                    folders={library.folders}
+                    onAll={() => setSelected(new Set(selected.size === items.length ? [] : items.map((i) => i.id)))}
+                    onExport={(format) => void exportSelected(format)}
+                    onMove={(to) => void moveSelected(to)}
+                    onTrash={() => void trashSelected()}
+                    onDone={() => setSelected(null)}
+                  />
+                )
+              }
               totalCount={liveNotes.length}
               trashCount={trashedNotes.length}
               query={query}
@@ -543,6 +651,15 @@ export default function App() {
                 }}
               />
             )}
+            {unlockRequest && (
+              <UnlockSheet
+                key={`export-${unlockRequest.note.id}`}
+                note={unlockRequest.note}
+                closeOnUnlock
+                onClose={() => unlockRequest.done(false)}
+                onUnlocked={() => unlockRequest.done(true)}
+              />
+            )}
             {locking && (
               <SetLockSheet
                 key={locking.id}
@@ -560,6 +677,8 @@ export default function App() {
           </AnimatePresence>
 
           <SettingsSheet
+            onBackup={() => void backup()}
+            onImport={() => void importBackup()}
             onNewRecoveryKey={() => void attempt(api.newRecoveryKey().then(setRecoveryKey))}
             open={settingsOpen}
             settings={settings}

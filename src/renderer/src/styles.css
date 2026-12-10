@@ -1536,6 +1536,168 @@ html.platform-mac .editor-bar {
   background: var(--field);
 }
 
+/* ---------- choosing notes ---------- */
+
+.choosing .card-actions {
+  display: none;
+}
+.note-card.chosen,
+.note-card.chosen:hover {
+  box-shadow:
+    0 0 0 2.5px var(--accent),
+    var(--shadow-card);
+}
+.choose-mark {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  box-shadow: inset 0 0 0 1.5px var(--text-3);
+}
+.chosen .choose-mark {
+  background: var(--accent);
+  box-shadow: none;
+}
+.view-list .choose-mark {
+  right: 20px;
+  bottom: 19px;
+}
+.view-compact .choose-mark {
+  right: 8px;
+  bottom: 9px;
+}
+.selection-layer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 22px;
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.selection-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 20px;
+  border-radius: 24px;
+  white-space: nowrap;
+}
+.selection-bar .link-btn {
+  margin: 0;
+}
+.selection-count {
+  font-weight: 600;
+  font-size: 14px;
+}
+.selection-bar .btn.small {
+  align-self: center;
+  border-radius: 17px;
+}
+.menu.up {
+  top: auto;
+  bottom: 46px;
+  max-height: 50vh;
+  overflow-y: auto;
+  transform-origin: 90% 100%;
+}
+
+/* ---------- quick note window ---------- */
+
+html.quick body {
+  overflow: hidden;
+}
+.quick-note {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--glass);
+}
+html:not(.glass) .quick-note {
+  background: var(--window);
+}
+.quick-bar {
+  flex: none;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 16px;
+  -webkit-app-region: drag;
+}
+.quick-bar .titlebar-actions {
+  margin-left: auto;
+  padding: 0;
+  -webkit-app-region: no-drag;
+}
+.quick-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.quick-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.quick-status.saved {
+  color: var(--success);
+}
+.quick-status.error {
+  color: var(--danger);
+}
+.quick-note textarea {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 16px 8px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  line-height: 1.75;
+  color: var(--text);
+  background: transparent;
+  scrollbar-width: thin;
+}
+.quick-note textarea::placeholder {
+  color: var(--text-3);
+}
+.quick-footer {
+  flex: none;
+  padding: 5px 16px 9px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.row-hint.bad {
+  color: var(--danger);
+}
+
+/* Narrow windows: undo/redo stay available as shortcuts, and the status shrinks to a dot. */
+@media (max-width: 640px) {
+  .note-count,
+  .editor-bar .wide-only,
+  .editor-bar .status-pill.saved,
+  .editor-bar .status-pill.new {
+    display: none;
+  }
+  .editor-bar .titlebar-actions {
+    gap: 0;
+  }
+}
+
 /* ---------- toast ---------- */
 
 .toast-layer {

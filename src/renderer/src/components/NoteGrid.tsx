@@ -10,7 +10,7 @@ import { spring } from '../lib/motion'
 import { cardText, formatDate } from '../lib/text'
 import { useCardDrag } from '../lib/useCardDrag'
 import { ContextMenu, type MenuEntry } from './ContextMenu'
-import { FolderIcon, LockIcon, PinIcon, TrashIcon } from './Icons'
+import { CheckIcon, FolderIcon, LockIcon, PinIcon, TrashIcon } from './Icons'
 
 /** With more cards than this, cards stop animating around each other so scrolling stays smooth. */
 const ANIMATE_UP_TO = 120
@@ -24,6 +24,8 @@ export interface GridActions {
   trash: (id: string) => void
   togglePin: (note: Note) => void
   lock: (id: string) => void
+  /** Adds or removes a note from the selection (and starts selecting). */
+  select: (id: string) => void
   reorder: (ids: string[]) => void
   /** Puts a note on top of another note (makes a folder) or into a folder. */
   combine: (noteId: string, targetId: string) => void
@@ -39,6 +41,7 @@ export function NoteGrid({
   settings,
   hiddenIds,
   canDrag,
+  selected,
   actions
 }: {
   items: Item[]
@@ -48,6 +51,8 @@ export function NoteGrid({
   settings: Settings
   hiddenIds: string[]
   canDrag: boolean
+  /** Ids of the chosen notes, or null when not choosing. */
+  selected: ReadonlySet<string> | null
   actions: GridActions
 }) {
   const { t } = useI18n()
@@ -115,6 +120,7 @@ export function NoteGrid({
         ]
       },
       ...(inFolder ? [{ label: t.removeFromFolder, onClick: () => actions.moveToFolder(note.id, null) }] : []),
+      { label: t.selectNotes, onClick: () => actions.select(note.id) },
       { label: t.deleteNote, danger: true, onClick: () => actions.trash(note.id) }
     ]
   }
@@ -144,8 +150,9 @@ export function NoteGrid({
               dragging={drag?.item.id === item.id}
               target={drag?.combineId === item.id}
               onPointerDown={(e) => onPointerDown(e, item)}
-              onMenu={(x, y) => setMenu({ x, y, item })}
-              onOpen={() => (item.kind === 'note' ? actions.open(item.id) : actions.openFolder(item.id))}
+              selected={selected ? selected.has(item.id) : null}
+              onMenu={(x, y) => !selected && setMenu({ x, y, item })}
+              onOpen={() => (selected ? actions.select(item.id) : item.kind === 'note' ? actions.open(item.id) : actions.openFolder(item.id))}
             >
               {content(item)}
             </CardShell>
@@ -182,6 +189,8 @@ interface ShellProps {
   hidden: boolean
   dragging: boolean
   target: boolean
+  /** Null when not choosing notes. */
+  selected: boolean | null
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void
   onMenu: (x: number, y: number) => void
   onOpen: () => void
@@ -190,7 +199,7 @@ interface ShellProps {
 
 /** The animated, focusable frame every card shares. */
 const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
-  { item, animateLayout, hidden, dragging, target, onPointerDown, onMenu, onOpen, children },
+  { item, animateLayout, hidden, dragging, target, selected, onPointerDown, onMenu, onOpen, children },
   ref
 ) {
   return (
@@ -199,9 +208,10 @@ const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
       layout={animateLayout ? 'position' : false}
       data-item-id={item.id}
       data-note-id={item.kind === 'note' ? item.id : undefined}
-      className={`${cardClass(item)} ${dragging ? 'drag-source' : ''} ${target ? 'drag-target' : ''}`}
+      className={`${cardClass(item)} ${dragging ? 'drag-source' : ''} ${target ? 'drag-target' : ''} ${selected !== null ? 'choosing' : ''} ${selected ? 'chosen' : ''}`}
       style={{ visibility: hidden ? 'hidden' : 'visible' }}
-      role="button"
+      role={selected === null ? 'button' : 'checkbox'}
+      aria-checked={selected ?? undefined}
       tabIndex={0}
       onPointerDown={onPointerDown}
       onClick={onOpen}
@@ -223,6 +233,7 @@ const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
       transition={spring}
     >
       {children}
+      {selected !== null && <span className="choose-mark">{selected && <CheckIcon size={13} />}</span>}
     </motion.div>
   )
 })

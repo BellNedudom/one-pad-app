@@ -1,6 +1,6 @@
 // The overview: title bar, search row, filters, and the note cards.
 import { AnimatePresence, motion } from 'motion/react'
-import type { RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import type { ColorId, Folder, Settings, SortMode, ViewMode } from '../../../shared/types'
 import { useI18n } from '../lib/i18n'
 import type { Item } from '../lib/library'
@@ -17,6 +17,7 @@ import {
   NoteIcon,
   PlusIcon,
   SearchIcon,
+  SelectIcon,
   SortIcon,
   StackIcon,
   TrashIcon,
@@ -38,6 +39,10 @@ interface HomeProps {
   /** Cards can be dragged (not while searching or filtering). */
   canDrag: boolean
   actions: GridActions
+  selected: ReadonlySet<string> | null
+  onSelectMode: () => void
+  /** Replaces the + button while choosing notes. */
+  selectionBar: ReactNode
   totalCount: number
   trashCount: number
   query: string
@@ -77,6 +82,9 @@ export function Home(props: HomeProps) {
         <div className="titlebar-actions">
           <IconButton label={t.alwaysOnTop} active={settings.alwaysOnTop} onClick={() => props.onSettings({ alwaysOnTop: !settings.alwaysOnTop })}>
             <StackIcon />
+          </IconButton>
+          <IconButton label={t.selectNotes} active={props.selected !== null} onClick={props.onSelectMode}>
+            <SelectIcon />
           </IconButton>
           <IconButton label={props.trashCount ? `${t.trash} (${props.trashCount})` : t.trash} onClick={props.onOpenTrash}>
             <TrashIcon />
@@ -182,11 +190,13 @@ export function Home(props: HomeProps) {
             settings={settings}
             hiddenIds={props.hiddenIds}
             canDrag={props.canDrag}
+            selected={props.selected}
             actions={props.actions}
           />
         )}
       </main>
 
+      <AnimatePresence>{props.selectionBar}</AnimatePresence>
       <motion.button
         ref={props.fabRef}
         type="button"
@@ -195,7 +205,8 @@ export function Home(props: HomeProps) {
         title={`${t.newNote} (${shortcut('N')})`}
         onClick={props.onNew}
         initial={{ scale: 0, rotate: -90 }}
-        animate={{ scale: 1, rotate: 0 }}
+        animate={props.selected ? { scale: 0, rotate: -90 } : { scale: 1, rotate: 0 }}
+        inert={props.selected ? true : undefined}
         whileHover={{ scale: 1.07 }}
         whileTap={{ scale: 0.9 }}
         transition={bouncy}

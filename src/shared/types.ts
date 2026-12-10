@@ -15,6 +15,12 @@ export type SortMode = (typeof SORT_MODES)[number]
 export const VIEW_MODES = ['grid', 'list', 'compact'] as const
 export type ViewMode = (typeof VIEW_MODES)[number]
 
+/** Choices for the "quick note from anywhere" shortcut. '' turns it off. */
+export const QUICK_SHORTCUTS = ['CommandOrControl+Shift+Space', 'CommandOrControl+Alt+N', 'Alt+Shift+N', ''] as const
+export type QuickShortcut = (typeof QUICK_SHORTCUTS)[number]
+
+export type ExportFormat = 'txt' | 'md'
+
 /** Deleted notes stay in the trash this long. */
 export const TRASH_DAYS = 30
 /** How many old versions are kept for each note. */
@@ -145,6 +151,12 @@ export interface Settings {
   view: ViewMode
   /** An open locked note locks itself again after this many minutes without activity. 0 = never. */
   relockMinutes: number
+  quickShortcut: QuickShortcut
+  /** Closing the window keeps OnePad in the tray, so the quick note shortcut keeps working. */
+  runInBackground: boolean
+  launchAtLogin: boolean
+  /** The "OnePad is still running" message was shown once. */
+  trayNoticeShown: boolean
   window?: WindowState
 }
 
@@ -157,7 +169,11 @@ export const DEFAULT_SETTINGS: Settings = {
   alwaysOnTop: false,
   sort: 'updated',
   view: 'grid',
-  relockMinutes: 5
+  relockMinutes: 5,
+  quickShortcut: 'CommandOrControl+Shift+Space',
+  runInBackground: true,
+  launchAtLogin: false,
+  trayNoticeShown: false
 }
 
 export const RELOCK_CHOICES = [1, 5, 15, 30, 0] as const
@@ -204,6 +220,26 @@ export interface OnePadApi {
   /** The computer was locked or is going to sleep. */
   onRelockRequested(cb: () => void): () => void
 
+  /** Asks for a folder and writes one file per note. Locked notes must be unlocked first. Null if cancelled. */
+  exportNotes(ids: string[], format: ExportFormat): Promise<{ count: number; folder: string } | null>
+  /** Writes everything into one .onepad file. Null if cancelled. */
+  backup(): Promise<{ count: number } | null>
+  /** Adds the notes of a .onepad file. Never overwrites anything. Null if cancelled. */
+  importBackup(): Promise<{ added: number; skipped: number } | null>
+
+  /** Is the global quick note shortcut working (not taken by another program)? */
+  quickShortcutWorks(): Promise<boolean>
+  closeQuick(): void
+  /** Opens a note in the main window. */
+  openInMain(id: string): void
+  onQuickCloseRequested(cb: () => void): () => void
+  /** The note the main window should open right after starting, if any. */
+  takePendingNote(): Promise<string | null>
+  onOpenNote(cb: (id: string) => void): () => void
+  /** A note was saved or deleted in another OnePad window. */
+  onNoteChanged(cb: (note: Note) => void): () => void
+  onNoteRemoved(cb: (id: string) => void): () => void
+
   getLibrary(): Promise<Library>
   saveLibrary(library: Library): Promise<Library>
   getSettings(): Promise<Settings>
@@ -214,4 +250,6 @@ export interface OnePadApi {
   onMenuCommand(cb: (cmd: MenuCommand) => void): () => void
   closeAck(): void
   closeOk(): void
+  /** The user decided to stay. */
+  closeCancel(): void
 }

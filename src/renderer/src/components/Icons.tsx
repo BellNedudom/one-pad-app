@@ -152,6 +152,16 @@ export const EyeIcon = (p: P) => (
     <path d="M2.8 12S6 5.8 12 5.8 21.2 12 21.2 12 18 18.2 12 18.2 2.8 12 2.8 12zM14.6 12a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0z" />
   </Svg>
 )
+export const ExportIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 14.5v-11M8 7l4-4 4 4M7.5 10.5H7A2.5 2.5 0 0 0 4.5 13v5A2.5 2.5 0 0 0 7 20.5h10a2.5 2.5 0 0 0 2.5-2.5v-5a2.5 2.5 0 0 0-2.5-2.5h-.5" />
+  </Svg>
+)
+export const SelectIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM8.6 12.2l2.4 2.4 4.6-5" />
+  </Svg>
+)
 export const MinusIcon = (p: P) => (
   <Svg {...p} strokeWidth={2.2}>
     <path d="M5 12h14" />

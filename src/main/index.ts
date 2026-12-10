@@ -6,6 +6,8 @@ import { join } from 'path'
 import { promises as fs } from 'fs'
 import os from 'os'
 import { deviceAuth, protectKey, unprotectKey, verifyUser } from './device'
+import { exportNotes, readBackup, writeBackup } from './files'
+import { setupQuickNote } from './quick'
 import { Store, mergeSettings, sanitizeNote } from './storage'
 import { DEFAULT_SETTINGS } from '../shared/types'
 import type { AppInfo, LockOptions, LockStatus, MenuCommand, Note, NoteLock, SaveOptions, Settings, UnlockResult, WindowState } from '../shared/types'
@@ -20,6 +22,9 @@ let store: Store
 let settings: Settings = { ...DEFAULT_SETTINGS }
 let allowClose = false
 let quitting = false
+/** Set while the main window is starting because a note should be shown in it. */
+let pendingNote: string | null = null
+let quick: ReturnType<typeof setupQuickNote>
 
 /** Blurred see-through window background: macOS always, Windows 11 22H2 and later. */
 function supportsGlass(): boolean {
@@ -75,6 +80,11 @@ function scheduleBoundsSave(): void {
 
 function applySettings(): void {
   nativeTheme.themeSource = settings.theme
+  quick.apply(settings)
+  // Only the installed app may start with the computer, never a development or test copy.
+  if (app.isPackaged && !testDataDir && process.platform !== 'linux') {
+    app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin, args: ['--hidden'] })
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setAlwaysOnTop(settings.alwaysOnTop, isMac ? 'floating' : 'normal')
     refreshWindowColors()
@@ -89,6 +99,47 @@ function refreshWindowColors(): void {
 
 // ---------- window ----------
 
+/** Loads the UI into a window; `hash` picks the screen ('' = main, 'quick' = quick note). */
+function loadUi(win: BrowserWindow, hash = ''): void {
+  if (isDev && process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL + (hash && '#' + hash))
+  else void win.loadFile(join(__dirname, '../renderer/index.html'), hash ? { hash } : undefined)
+}
+
+/** Security and speed settings every OnePad window uses. */
+const webPreferences = (): Electron.WebPreferences => ({
+  preload: join(__dirname, '../preload/index.js'),
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  spellcheck: false, // the spellchecker may download dictionaries
+  v8CacheOptions: 'bypassHeatCheck', // cache compiled code right away: faster start next time
+  backgroundThrottling: true
+})
+
+/** Security: a window never navigates away or opens other windows. */
+function keepInside(win: BrowserWindow): void {
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!(isDev && process.env.ELECTRON_RENDERER_URL && url.startsWith(process.env.ELECTRON_RENDERER_URL))) e.preventDefault()
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+}
+
+/** Brings the main window to the front, creating it if needed, and optionally opens a note. */
+function showMain(noteId?: string): void {
+  if (!mainWindow) {
+    pendingNote = noteId ?? null
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+  if (noteId) mainWindow.webContents.send('notes:open', noteId)
+}
+
 function createWindow(): void {
   const bounds = initialBounds()
   const options: BrowserWindowConstructorOptions = {
@@ -100,15 +151,7 @@ function createWindow(): void {
     backgroundColor: glass ? '#00000000' : solidBackground(),
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     alwaysOnTop: settings.alwaysOnTop,
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      spellcheck: false, // the spellchecker may download dictionaries; OnePad stays fully offline
-      v8CacheOptions: 'bypassHeatCheck', // cache compiled code right away: faster start next time
-      backgroundThrottling: true
-    }
+    webPreferences: webPreferences()
   }
   if (isMac) {
     Object.assign(options, {
@@ -159,26 +202,21 @@ function createWindow(): void {
     mainWindow = null
     allowClose = false
     if (quitting) app.quit()
-  })
-
-  // Security: the window never navigates away or opens other windows.
-  win.webContents.on('will-navigate', (e, url) => {
-    if (!(isDev && process.env.ELECTRON_RENDERER_URL && url.startsWith(process.env.ELECTRON_RENDERER_URL))) {
-      e.preventDefault()
+    else if (settings.runInBackground && !settings.trayNoticeShown) {
+      settings.trayNoticeShown = true
+      store.saveSettings(settings).catch((e) => console.error(e))
+      quick.explainTray()
     }
   })
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) shell.openExternal(url)
-    return { action: 'deny' }
-  })
+
+  keepInside(win)
   if (isDev) {
     win.webContents.on('before-input-event', (_e, input) => {
       if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools()
     })
   }
 
-  if (isDev && process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else win.loadFile(join(__dirname, '../renderer/index.html'))
+  loadUi(win)
 }
 
 function buildMenu(): void {
@@ -243,6 +281,40 @@ function buildMenu(): void {
 
 // ---------- IPC ----------
 
+/** Keeps the main window and the quick note window showing the same thing. */
+function tellOthers(sender: Electron.WebContents, channel: string, value: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) if (win.webContents !== sender) win.webContents.send(channel, value)
+}
+
+function registerFileIpc(): void {
+  const th = () => settings.language === 'th'
+  ipcMain.handle('files:export', async (_e, ids: unknown, format: unknown) => {
+    if (!mainWindow || !Array.isArray(ids)) return null
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: th() ? 'เลือกโฟลเดอร์ที่จะเก็บไฟล์' : 'Choose a folder for the files',
+      buttonLabel: th() ? 'Export ที่นี่' : 'Export here',
+      defaultPath: app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (!filePaths[0]) return null
+    const count = await exportNotes(store, ids.map(String), format === 'md' ? 'md' : 'txt', filePaths[0], th() ? 'โน้ต' : 'Note')
+    void shell.openPath(filePaths[0])
+    return { count, folder: filePaths[0] }
+  })
+  const filters = [{ name: 'OnePad', extensions: ['onepad'] }]
+  ipcMain.handle('files:backup', async () => {
+    if (!mainWindow) return null
+    const day = new Date().toLocaleDateString('sv-SE') // 2026-12-31
+    const { filePath } = await dialog.showSaveDialog(mainWindow, { defaultPath: join(app.getPath('documents'), `OnePad ${day}.onepad`), filters })
+    return filePath ? { count: await writeBackup(store, filePath) } : null
+  })
+  ipcMain.handle('files:import', async () => {
+    if (!mainWindow) return null
+    const { filePaths } = await dialog.showOpenDialog(mainWindow, { filters, properties: ['openFile'] })
+    return filePaths[0] ? store.restore(await readBackup(filePaths[0])) : null
+  })
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:info', (): AppInfo => ({
     platform: process.platform,
@@ -251,16 +323,27 @@ function registerIpc(): void {
     version: app.getVersion()
   }))
   ipcMain.handle('notes:list', () => store.listNotes())
-  ipcMain.handle('notes:save', (_e, note: unknown, options: unknown) => {
+  ipcMain.handle('notes:save', async (e, note: unknown, options: unknown) => {
     // The overview only has a blanked-out copy of a locked note. Never let that replace the real text.
     const lock = (note as Note | undefined)?.lock
     if (lock && !lock.open) throw new Error('Note is locked')
-    return store.saveNote(sanitizeNote(note), { snapshot: (options as SaveOptions | undefined)?.snapshot === true })
+    const saved = await store.saveNote(sanitizeNote(note), { snapshot: (options as SaveOptions | undefined)?.snapshot === true })
+    tellOthers(e.sender, 'notes:changed', saved)
+    return saved
   })
   ipcMain.handle('notes:meta', (_e, id: unknown, patch: unknown) => store.updateMeta(String(id), patch))
   ipcMain.handle('notes:versions', (_e, id: unknown) => store.listVersions(String(id)))
-  ipcMain.handle('notes:delete', (_e, id: unknown) => store.deleteNote(String(id)))
+  ipcMain.handle('notes:delete', async (e, id: unknown) => {
+    await store.deleteNote(String(id))
+    tellOthers(e.sender, 'notes:removed', String(id))
+  })
   registerLockIpc()
+  registerFileIpc()
+  ipcMain.handle('app:pending-note', () => {
+    const id = pendingNote
+    pendingNote = null
+    return id
+  })
   ipcMain.handle('library:get', () => store.loadLibrary())
   ipcMain.handle('library:save', (_e, library: unknown) => store.saveLibrary(library))
   ipcMain.handle('settings:get', () => settings)
@@ -269,10 +352,13 @@ function registerIpc(): void {
     settings = mergeSettings(settings, rest)
     applySettings()
     await store.saveSettings(settings)
-    mainWindow?.webContents.send('settings:changed', settings)
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('settings:changed', settings)
     return settings
   })
   ipcMain.handle('app:open-data-folder', () => shell.openPath(store.root).then(() => undefined))
+  ipcMain.on('app:close-cancel', () => {
+    quitting = false // the user chose to stay
+  })
   ipcMain.on('app:close-ok', () => {
     allowClose = true
     mainWindow?.close()
@@ -327,6 +413,7 @@ function registerLockIpc(): void {
 // ONEPAD_DATA_DIR lets tests use a throw-away folder instead of your real notes.
 // It also gets its own profile, so a test copy can run beside your normal OnePad.
 const testDataDir = process.env.ONEPAD_DATA_DIR
+if (isWin) app.setAppUserModelId('com.bellnedudom.onepad')
 if (testDataDir) app.setPath('userData', join(testDataDir, 'profile'))
 
 // Turn off browser features a notes app never uses, to save memory and CPU.
@@ -337,10 +424,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit() // OnePad is already open: the running copy comes to the front instead
 } else {
   app.on('second-instance', () => {
-    if (!mainWindow) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
+    if (store) showMain()
   })
 
   app.whenReady().then(async () => {
@@ -353,13 +437,15 @@ if (!app.requestSingleInstanceLock()) {
     settings = await store.loadSettings()
     nativeTheme.themeSource = settings.theme
     nativeTheme.on('updated', refreshWindowColors)
+    quick = setupQuickNote({ settings: () => settings, webPreferences, loadUi, keepInside, showMain, glass, background: solidBackground, isQuitting: () => quitting })
     registerIpc()
     buildMenu()
-    createWindow()
+    applySettings()
+    // Started together with the computer: stay in the tray until needed.
+    const hidden = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
+    if (!(hidden && settings.runInBackground)) createWindow()
 
-    app.on('activate', () => {
-      if (!mainWindow) createWindow()
-    })
+    app.on('activate', () => showMain())
   })
 
   app.on('before-quit', () => {
@@ -367,6 +453,6 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.on('window-all-closed', () => {
-    if (!isMac || quitting) app.quit()
+    if (quitting || !(isMac || settings.runInBackground)) app.quit()
   })
 }

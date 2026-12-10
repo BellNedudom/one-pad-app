@@ -1,13 +1,13 @@
 // App settings, laid out like grouped iOS settings lists.
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState } from 'react'
-import { FONT_SIZE_MAX, FONT_SIZE_MIN, RELOCK_CHOICES } from '../../../shared/types'
+import { FONT_SIZE_MAX, FONT_SIZE_MIN, QUICK_SHORTCUTS, RELOCK_CHOICES } from '../../../shared/types'
 import type { AppInfo, FontId, Settings } from '../../../shared/types'
 import { useEscape } from '../lib/escape'
 import { FONTS } from '../lib/fonts'
 import { useI18n } from '../lib/i18n'
 import { bouncy } from '../lib/motion'
-import { shortcut } from '../lib/platform'
+import { acceleratorLabel, isWin, isMac, shortcut } from '../lib/platform'
 import { IconButton, Segmented, Stepper, Switch } from './Controls'
 import { Dialog } from './Dialog'
 import { CheckIcon, FolderIcon, XIcon } from './Icons'
@@ -18,6 +18,8 @@ export function SettingsSheet({
   info,
   onChange,
   onNewRecoveryKey,
+  onBackup,
+  onImport,
   onClose
 }: {
   open: boolean
@@ -25,6 +27,8 @@ export function SettingsSheet({
   info: AppInfo | null
   onChange: (patch: Partial<Settings>) => void
   onNewRecoveryKey: () => void
+  onBackup: () => void
+  onImport: () => void
   onClose: () => void
 }) {
   const { t } = useI18n()
@@ -131,6 +135,18 @@ export function SettingsSheet({
                 <RecoveryRow onNew={onNewRecoveryKey} />
               </Section>
 
+              <Section title={t.quickNote}>
+                <QuickShortcutRow settings={settings} onChange={onChange} />
+                <Row label={t.runInBackground} hint={t.runInBackgroundHint}>
+                  <Switch label={t.runInBackground} checked={settings.runInBackground} onChange={(runInBackground) => onChange({ runInBackground })} />
+                </Row>
+                {(isWin || isMac) && (
+                  <Row label={t.launchAtLogin}>
+                    <Switch label={t.launchAtLogin} checked={settings.launchAtLogin} onChange={(launchAtLogin) => onChange({ launchAtLogin })} />
+                  </Row>
+                )}
+              </Section>
+
               <Section title={t.window}>
                 <Row label={t.alwaysOnTop} hint={t.alwaysOnTopHint}>
                   <Switch label={t.alwaysOnTop} checked={settings.alwaysOnTop} onChange={(alwaysOnTop) => onChange({ alwaysOnTop })} />
@@ -146,6 +162,17 @@ export function SettingsSheet({
 
               <Section title={t.data}>
                 <div className="settings-row column">
+                  <span className="row-hint">{t.backupHint}</span>
+                  <div className="button-row">
+                    <button type="button" className="btn plain small" onClick={onBackup}>
+                      {t.backupNow}
+                    </button>
+                    <button type="button" className="btn plain small" onClick={onImport}>
+                      {t.importNow}
+                    </button>
+                  </div>
+                </div>
+                <div className="settings-row column">
                   <span className="row-hint">{t.dataHint}</span>
                   {info && <code className="data-path">{info.dataDir}</code>}
                   <motion.button type="button" className="btn plain small" whileTap={{ scale: 0.95 }} onClick={() => window.onepad.openDataFolder()}>
@@ -160,6 +187,30 @@ export function SettingsSheet({
         </motion.div>
       )}
     </AnimatePresence>
+  )
+}
+
+function QuickShortcutRow({ settings, onChange }: { settings: Settings; onChange: (patch: Partial<Settings>) => void }) {
+  const { t } = useI18n()
+  const [works, setWorks] = useState(true)
+  useEffect(() => {
+    // Ask a moment later: the main process registers the shortcut when the setting arrives.
+    const id = setTimeout(() => void window.onepad.quickShortcutWorks().then(setWorks), 250)
+    return () => clearTimeout(id)
+  }, [settings.quickShortcut])
+  return (
+    <div className="settings-row column">
+      <div className="row-text">
+        <span className="row-label">{t.quickShortcut}</span>
+        <span className={`row-hint ${works ? '' : 'bad'}`}>{works ? t.quickShortcutHint : t.quickShortcutTaken}</span>
+      </div>
+      <Segmented
+        label={t.quickShortcut}
+        value={settings.quickShortcut}
+        onChange={(quickShortcut) => onChange({ quickShortcut })}
+        options={QUICK_SHORTCUTS.map((s) => ({ value: s, label: s ? acceleratorLabel(s) : t.off }))}
+      />
+    </div>
   )
 }
 

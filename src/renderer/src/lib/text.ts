@@ -98,4 +98,24 @@ export function formatDateTime(ms: number, lang: Language, t: Strings): string {
 /** The copy of an unlocked note that is safe to keep in the overview. */
 export const redact = (n: Note): Note => (n.lock ? { ...n, title: n.lock.showTitle ? n.title : '', content: '', lock: { ...n.lock, open: false } } : n)
 
+export function blankNote(folderId: string | null): Note {
+  const now = Date.now()
+  return {
+    id: newId(),
+    title: '',
+    content: '',
+    createdAt: now,
+    updatedAt: now,
+    fontFamily: null,
+    fontSize: null,
+    autoSave: null,
+    pinned: false,
+    color: null,
+    tags: [],
+    folderId,
+    deletedAt: null,
+    lock: null
+  }
+}
+
 export const newId = () => crypto.randomUUID()
