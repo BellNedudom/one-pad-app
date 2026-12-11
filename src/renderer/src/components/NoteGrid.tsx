@@ -2,15 +2,16 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { forwardRef, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { Folder, Note, Settings } from '../../../shared/types'
+import type { ExportFormat, Folder, Note, Settings } from '../../../shared/types'
 import { fontCss } from '../lib/fonts'
 import { useI18n } from '../lib/i18n'
 import type { Item } from '../lib/library'
 import { spring } from '../lib/motion'
-import { cardText, formatDate } from '../lib/text'
+import { cardText, formatDate, isLocked } from '../lib/text'
 import { useCardDrag } from '../lib/useCardDrag'
+import { useMarquee } from '../lib/useMarquee'
 import { ContextMenu, type MenuEntry } from './ContextMenu'
-import { CheckIcon, FolderIcon, LockIcon, PinIcon, TrashIcon } from './Icons'
+import { CheckIcon, FolderIcon, LockIcon, PinIcon, TrashIcon, UnlockIcon } from './Icons'
 
 /** With more cards than this, cards stop animating around each other so scrolling stays smooth. */
 const ANIMATE_UP_TO = 120
@@ -21,16 +22,22 @@ export interface GridActions {
   open: (id: string) => void
   openFolder: (id: string, rename?: boolean) => void
   ungroup: (id: string) => void
-  trash: (id: string) => void
+  trash: (ids: string[]) => void
   togglePin: (note: Note) => void
   lock: (id: string) => void
+  /** Locks an unlocked note again. */
+  relock: (id: string) => void
+  /** Opens the tag dialog. */
+  tag: (ids: string[]) => void
+  exportNotes: (ids: string[], format: ExportFormat) => void
   /** Adds or removes a note from the selection (and starts selecting). */
   select: (id: string) => void
+  /** Adds several cards to the selection (a folder stands for its notes). */
+  selectMany: (ids: string[]) => void
   reorder: (ids: string[]) => void
   /** Puts a note on top of another note (makes a folder) or into a folder. */
   combine: (noteId: string, targetId: string) => void
-  moveToFolder: (noteId: string, folderId: string | null) => void
-  moveToNewFolder: (noteId: string) => void
+  moveToFolder: (noteIds: string[], folderId: string | null | 'new') => void
 }
 
 export function NoteGrid({
@@ -64,8 +71,10 @@ export function NoteGrid({
     axis: settings.view === 'list' ? 'y' : 'x',
     onReorder: actions.reorder,
     onCombine: actions.combine,
-    onMoveOut: (id) => actions.moveToFolder(id, null)
+    onMoveOut: (id) => actions.moveToFolder([id], null)
   })
+  const gridRef = useRef<HTMLDivElement>(null)
+  const boxed = useMarquee({ gridRef, onSelect: actions.selectMany })
 
   const [limit, setLimit] = useState(PAGE)
   // A new search starts at the top again.
@@ -96,11 +105,37 @@ export function NoteGrid({
   const byId = new Map(items.map((i) => [i.id, i]))
   const shown = drag ? drag.order.flatMap((id) => byId.get(id) ?? []) : items
 
+  const exportEntry = (ids: string[]): MenuEntry => ({
+    label: t.exportMenu,
+    children: [
+      { label: t.exportTxt, onClick: () => actions.exportNotes(ids, 'txt') },
+      { label: t.exportMd, onClick: () => actions.exportNotes(ids, 'md') }
+    ]
+  })
+  const moveEntry = (ids: string[], except: string | null): MenuEntry => ({
+    label: t.moveToFolder,
+    children: [
+      ...folders.filter((f) => f.id !== except).map((f) => ({ label: f.name || t.folder, onClick: () => actions.moveToFolder(ids, f.id) })),
+      { label: `+ ${t.newFolder}`, onClick: () => actions.moveToFolder(ids, 'new') }
+    ]
+  })
+
   const entries = (item: Item): MenuEntry[] => {
+    if (selected) {
+      // While choosing, the menu is about everything that is chosen.
+      const ids = [...new Set([...selected, item.id])]
+      return [
+        { label: t.tagMenu, onClick: () => actions.tag(ids) },
+        exportEntry(ids),
+        moveEntry(ids, null),
+        { label: t.deleteSelected(ids.length), danger: true, onClick: () => actions.trash(ids) }
+      ]
+    }
     if (item.kind === 'folder') {
       return [
         { label: t.openItem, onClick: () => actions.openFolder(item.id) },
         { label: t.rename, onClick: () => actions.openFolder(item.id, true) },
+        ...(item.notes.length ? [exportEntry(item.notes.map((n) => n.id))] : []),
         { label: t.ungroup, onClick: () => actions.ungroup(item.id) }
       ]
     }
@@ -109,19 +144,17 @@ export function NoteGrid({
     return [
       { label: t.openItem, onClick: () => actions.open(note.id) },
       { label: note.pinned ? t.unpin : t.pin, onClick: () => actions.togglePin(note) },
-      ...(note.lock ? [] : [{ label: t.lockNoteMenu, onClick: () => actions.lock(note.id) }]),
-      {
-        label: t.moveToFolder,
-        children: [
-          ...folders
-            .filter((f) => f.id !== note.folderId)
-            .map((f) => ({ label: f.name || t.folder, onClick: () => actions.moveToFolder(note.id, f.id) })),
-          { label: `+ ${t.newFolder}`, onClick: () => actions.moveToNewFolder(note.id) }
-        ]
-      },
-      ...(inFolder ? [{ label: t.removeFromFolder, onClick: () => actions.moveToFolder(note.id, null) }] : []),
+      { label: t.tagMenu, onClick: () => actions.tag([note.id]) },
+      exportEntry([note.id]),
+      ...(!note.lock
+        ? [{ label: t.lockNoteMenu, onClick: () => actions.lock(note.id) }]
+        : note.lock.open
+          ? [{ label: t.lockNow, onClick: () => actions.relock(note.id) }]
+          : []),
+      moveEntry([note.id], note.folderId),
+      ...(inFolder ? [{ label: t.removeFromFolder, onClick: () => actions.moveToFolder([note.id], null) }] : []),
       { label: t.selectNotes, onClick: () => actions.select(note.id) },
-      { label: t.deleteNote, danger: true, onClick: () => actions.trash(note.id) }
+      { label: t.deleteNote, danger: true, onClick: () => actions.trash([note.id]) }
     ]
   }
 
@@ -130,7 +163,7 @@ export function NoteGrid({
       <NoteContent
         note={item.note}
         defaultFont={settings.fontFamily}
-        onTrash={() => actions.trash(item.id)}
+        onTrash={() => actions.trash([item.id])}
         onTogglePin={() => actions.togglePin(item.note)}
       />
     ) : (
@@ -139,7 +172,7 @@ export function NoteGrid({
 
   return (
     <>
-      <div className={`note-grid view-${settings.view} ${many ? 'many' : ''}`} onClickCapture={onClickCapture}>
+      <div ref={gridRef} className={`note-grid view-${settings.view} ${many ? 'many' : ''}`} onClickCapture={onClickCapture}>
         <AnimatePresence mode={heavy ? 'sync' : 'popLayout'} initial={false}>
           {shown.slice(0, limit).map((item) => (
             <CardShell
@@ -151,7 +184,11 @@ export function NoteGrid({
               target={drag?.combineId === item.id}
               onPointerDown={(e) => onPointerDown(e, item)}
               selected={selected ? selected.has(item.id) : null}
-              onMenu={(x, y) => !selected && setMenu({ x, y, item })}
+              boxed={boxed?.has(item.id) ?? false}
+              onMenu={(x, y) => {
+                if (selected && !selected.has(item.id)) actions.select(item.id)
+                setMenu({ x, y, item })
+              }}
               onOpen={() => (selected ? actions.select(item.id) : item.kind === 'note' ? actions.open(item.id) : actions.openFolder(item.id))}
             >
               {content(item)}
@@ -180,7 +217,7 @@ export function NoteGrid({
 
 const cardClass = (item: Item) =>
   item.kind === 'note'
-    ? `note-card glass-card ${item.note.color ? `tinted c-${item.note.color}` : ''} ${item.note.pinned ? 'pinned' : ''} ${item.note.lock ? 'locked' : ''}`
+    ? `note-card glass-card ${item.note.color ? `tinted c-${item.note.color}` : ''} ${item.note.pinned ? 'pinned' : ''} ${isLocked(item.note) ? 'locked' : ''}`
     : 'note-card glass-card folder-card'
 
 interface ShellProps {
@@ -191,6 +228,8 @@ interface ShellProps {
   target: boolean
   /** Null when not choosing notes. */
   selected: boolean | null
+  /** Inside the box that is being drawn. */
+  boxed: boolean
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void
   onMenu: (x: number, y: number) => void
   onOpen: () => void
@@ -199,7 +238,7 @@ interface ShellProps {
 
 /** The animated, focusable frame every card shares. */
 const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
-  { item, animateLayout, hidden, dragging, target, selected, onPointerDown, onMenu, onOpen, children },
+  { item, animateLayout, hidden, dragging, target, selected, boxed, onPointerDown, onMenu, onOpen, children },
   ref
 ) {
   return (
@@ -208,7 +247,7 @@ const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
       layout={animateLayout ? 'position' : false}
       data-item-id={item.id}
       data-note-id={item.kind === 'note' ? item.id : undefined}
-      className={`${cardClass(item)} ${dragging ? 'drag-source' : ''} ${target ? 'drag-target' : ''} ${selected !== null ? 'choosing' : ''} ${selected ? 'chosen' : ''}`}
+      className={`${cardClass(item)} ${dragging ? 'drag-source' : ''} ${target ? 'drag-target' : ''} ${selected !== null ? 'choosing' : ''} ${selected || boxed ? 'chosen' : ''}`}
       style={{ visibility: hidden ? 'hidden' : 'visible' }}
       role={selected === null ? 'button' : 'checkbox'}
       aria-checked={selected ?? undefined}
@@ -228,8 +267,6 @@ const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
       initial={{ opacity: 0, scale: 0.8, y: 20 }}
       animate={{ opacity: dragging ? 0.3 : 1, scale: target ? 1.06 : 1, y: 0 }}
       exit={animateLayout ? { opacity: 0, scale: 0.8, transition: { duration: 0.2 } } : undefined}
-      whileHover={dragging ? undefined : { y: -3 }}
-      whileTap={dragging ? undefined : { scale: 0.97 }}
       transition={spring}
     >
       {children}
@@ -255,10 +292,10 @@ function NoteContent({
   return (
     <>
       <h3 className="card-title">
-        {note.lock && <LockIcon size={14} className="title-lock" />}
+        {note.lock && (note.lock.open ? <UnlockIcon size={14} className="title-lock open" /> : <LockIcon size={14} className="title-lock" />)}
         {title}
       </h3>
-      {note.lock ? (
+      {isLocked(note) ? (
         <LockedPreview />
       ) : (
         <p className="card-preview" style={{ fontFamily: fontCss(note.fontFamily ?? defaultFont) }}>
@@ -316,7 +353,7 @@ function FolderContent({ folder, notes }: { folder: Folder; notes: Note[] }) {
       <div className="folder-minis" aria-hidden="true">
         {notes.slice(0, 4).map((n) => (
           <span key={n.id} className={`folder-mini ${n.color ? `c-${n.color} tinted` : ''}`}>
-            {n.lock && <LockIcon size={10} className="title-lock" />}
+            {isLocked(n) && <LockIcon size={10} className="title-lock" />}
             {cardText(n, t).title}
           </span>
         ))}

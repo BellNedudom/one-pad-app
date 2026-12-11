@@ -421,8 +421,9 @@ function registerLockIpc(): void {
     return true
   })
 
-  // Walking away from the computer locks the open note: the UI saves and closes it.
-  const relock = () => mainWindow?.webContents.send('lock:relock')
+  // Walking away from the computer locks the notes again, unless the user wants them open until OnePad is closed.
+  // The UI saves and closes the open note first.
+  const relock = () => settings.relockAfter > 0 && mainWindow?.webContents.send('lock:relock')
   powerMonitor.on('lock-screen', relock)
   powerMonitor.on('suspend', relock)
 }

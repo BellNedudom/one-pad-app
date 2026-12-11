@@ -20,7 +20,7 @@ const codeOk = (kind: LockKind, code: string) =>
   kind === 'pin' ? code.length >= PIN_MIN && code.length <= PIN_MAX : code.length >= PASSWORD_MIN
 
 /** A glass panel in the middle of the window. */
-function Sheet({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+export function Sheet({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
   useEscape(onClose)
   return (
     <motion.div

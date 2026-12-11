@@ -38,10 +38,13 @@ export function noteMatches(note: Note, query: string): boolean {
   return normalizeForSearch(note.title).includes(q) || normalizeForSearch(note.content).includes(q)
 }
 
+/** Has a lock, and has not been unlocked since OnePad was opened. */
+export const isLocked = (n: Note): boolean => n.lock !== null && !n.lock.open
+
 /** Title and preview text shown on a card. Without a title, the first line becomes the title. */
 export function cardText(note: Note, t: Strings): { title: string; preview: string } {
-  // The overview never has the text of a locked note, and must not hint at it either.
-  if (note.lock) return { title: (note.lock.showTitle && note.title.trim()) || t.lockedNote, preview: '' }
+  // The overview does not have the text of a locked note, and must not hint at it either.
+  if (isLocked(note)) return { title: (note.lock!.showTitle && note.title.trim()) || t.lockedNote, preview: '' }
   const lines = note.content.split(/\r?\n/).map((l) => l.trim())
   if (note.title.trim()) {
     return { title: note.title.trim(), preview: lines.filter(Boolean).join(' ').slice(0, 400) }
@@ -95,7 +98,7 @@ export function formatDateTime(ms: number, lang: Language, t: Strings): string {
   return day.endsWith(time) ? day : `${day} ${time}`
 }
 
-/** The copy of an unlocked note that is safe to keep in the overview. */
+/** A note without its secrets, for when it is locked again. */
 export const redact = (n: Note): Note => (n.lock ? { ...n, title: n.lock.showTitle ? n.title : '', content: '', lock: { ...n.lock, open: false } } : n)
 
 export function blankNote(folderId: string | null): Note {

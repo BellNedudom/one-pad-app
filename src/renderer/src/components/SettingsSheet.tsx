@@ -128,12 +128,12 @@ export function SettingsSheet({
                 <div className="settings-row column">
                   <div className="row-text">
                     <span className="row-label">{t.relockAfter}</span>
-                    <span className="row-hint">{t.relockHint}</span>
+                    <span className="row-hint">{settings.relockAfter ? t.relockHint : t.relockHintClose}</span>
                   </div>
                   <Segmented
                     label={t.relockAfter}
-                    value={String(settings.relockMinutes)}
-                    onChange={(v) => onChange({ relockMinutes: Number(v) })}
+                    value={String(settings.relockAfter)}
+                    onChange={(v) => onChange({ relockAfter: Number(v) })}
                     options={RELOCK_CHOICES.map((n) => ({ value: String(n), label: t.minutes(n) }))}
                   />
                 </div>

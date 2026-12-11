@@ -6,7 +6,7 @@ import type { Note } from '../../../shared/types'
 import { useEscape } from '../lib/escape'
 import { useI18n } from '../lib/i18n'
 import { snappy, softSpring, spring } from '../lib/motion'
-import { cardText } from '../lib/text'
+import { cardText, isLocked } from '../lib/text'
 import { IconButton } from './Controls'
 import { Dialog } from './Dialog'
 import { EmptyState } from './Home'
@@ -75,7 +75,7 @@ export function TrashView({
                     >
                       <div className="trash-text">
                         <h3 className="card-title">{title}</h3>
-                        <p className="one-line">{n.lock ? t.lockedContent : preview || t.noContent}</p>
+                        <p className="one-line">{isLocked(n) ? t.lockedContent : preview || t.noContent}</p>
                       </div>
                       <span className="card-date">{t.daysLeft(daysLeft(n))}</span>
                       <IconButton label={t.restore} onClick={() => onRestore(n.id)}>

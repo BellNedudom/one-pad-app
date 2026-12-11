@@ -4,7 +4,7 @@ import type { ExportFormat, Folder } from '../../../shared/types'
 import { useI18n } from '../lib/i18n'
 import { bouncy } from '../lib/motion'
 import { IconButton } from './Controls'
-import { ExportIcon, FolderIcon, TrashIcon } from './Icons'
+import { ExportIcon, FolderIcon, TagIcon, TrashIcon } from './Icons'
 import { MenuButton } from './Menu'
 
 export function SelectionBar({
@@ -13,6 +13,7 @@ export function SelectionBar({
   folders,
   onAll,
   onExport,
+  onTag,
   onMove,
   onTrash,
   onDone
@@ -22,6 +23,7 @@ export function SelectionBar({
   folders: Folder[]
   onAll: () => void
   onExport: (format: ExportFormat) => void
+  onTag: () => void
   onMove: (folderId: string | null | 'new') => void
   onTrash: () => void
   onDone: () => void
@@ -43,6 +45,9 @@ export function SelectionBar({
           {count === total && total > 0 ? t.selectNone : t.selectAll}
         </button>
         <span className="filter-sep" />
+        <IconButton label={t.tagNotes} disabled={!count} onClick={onTag}>
+          <TagIcon />
+        </IconButton>
         <MenuButton<string>
           label="Export"
           icon={<ExportIcon />}

@@ -75,7 +75,7 @@ export interface NoteLock {
   recovery: boolean
   /** The title is readable on the card without unlocking. */
   showTitle: boolean
-  /** True only in the copy handed out by a successful unlock: it contains the text. */
+  /** Unlocked right now: this copy contains the text. */
   open: boolean
 }
 
@@ -150,7 +150,8 @@ export interface Settings {
   sort: SortMode
   view: ViewMode
   /** An open locked note locks itself again after this many minutes without activity. 0 = never. */
-  relockMinutes: number
+  /** Unlocked notes stay open until OnePad is closed (0), or lock again after this many idle minutes. */
+  relockAfter: number
   quickShortcut: QuickShortcut
   /** Closing the window keeps OnePad in the tray, so the quick note shortcut keeps working. */
   runInBackground: boolean
@@ -171,7 +172,7 @@ export const DEFAULT_SETTINGS: Settings = {
   alwaysOnTop: false,
   sort: 'updated',
   view: 'grid',
-  relockMinutes: 5,
+  relockAfter: 0,
   quickShortcut: 'CommandOrControl+Shift+Space',
   runInBackground: true,
   launchAtLogin: false,
@@ -179,7 +180,7 @@ export const DEFAULT_SETTINGS: Settings = {
   trayNoticeShown: false
 }
 
-export const RELOCK_CHOICES = [1, 5, 15, 30, 0] as const
+export const RELOCK_CHOICES = [0, 1, 5, 15, 30] as const
 
 export type UpdateStatus =
   | { state: 'unsupported' | 'idle' | 'checking' | 'none' }

@@ -300,7 +300,7 @@ export function mergeSettings(current: Settings, patch: unknown): Settings {
   if (typeof p.alwaysOnTop === 'boolean') next.alwaysOnTop = p.alwaysOnTop
   if (oneOf(SORT_MODES, p.sort)) next.sort = p.sort
   if (oneOf(VIEW_MODES, p.view)) next.view = p.view
-  if ((RELOCK_CHOICES as readonly unknown[]).includes(p.relockMinutes)) next.relockMinutes = p.relockMinutes as number
+  if ((RELOCK_CHOICES as readonly unknown[]).includes(p.relockAfter)) next.relockAfter = p.relockAfter as number
   if (oneOf(QUICK_SHORTCUTS, p.quickShortcut)) next.quickShortcut = p.quickShortcut
   for (const key of ['runInBackground', 'launchAtLogin', 'autoUpdate', 'trayNoticeShown'] as const) {
     const v = p[key]
@@ -464,6 +464,12 @@ export class Store {
     return { ...this.describe(file), title: file.lock.title ?? '', content: '' }
   }
 
+  /** What the overview gets: readable while the note is unlocked, without its text otherwise. */
+  private present(file: LockedFile): Note {
+    const key = this.keys.get(file.id)
+    return key ? this.decryptNote(file, key) : this.redacted(file)
+  }
+
   private describe(file: LockedFile): Note {
     const { lock, data: _data, ...rest } = file
     const info: NoteLock = {
@@ -490,7 +496,7 @@ export class Store {
 
   /**
    * All notes, including the ones in the trash. Notes past their 30 days are removed here.
-   * Locked notes come without their text.
+   * Locked notes come without their text, unless they are unlocked at the moment.
    */
   async listNotes(): Promise<Note[]> {
     const ids = new Set<string>()
@@ -504,7 +510,7 @@ export class Store {
         try {
           const found = await this.read(id)
           if (!found) return null
-          const note = found.kind === 'plain' ? found.note : this.redacted(found.file)
+          const note = found.kind === 'plain' ? found.note : this.present(found.file)
           if (note.deletedAt !== null && note.deletedAt < expired) {
             await this.deleteNote(id)
             return null
@@ -541,7 +547,7 @@ export class Store {
           data: this.encryptText(file.lock.cid, key, note.title, note.content)
         }
         await this.writeLocked(next)
-        return this.redacted(next)
+        return this.present(next)
       }
       if (old) await this.keepVersion(old.note, note, options.snapshot === true)
       await this.writePlain(note)
@@ -557,7 +563,7 @@ export class Store {
       if (old.kind === 'locked') {
         const file: LockedFile = { ...old.file, ...readMeta({ ...old.file, ...p }) }
         await this.writeLocked(file)
-        return this.redacted(file)
+        return this.present(file)
       }
       const note: Note = { ...old.note, ...readMeta({ ...old.note, ...p }) }
       await this.writePlain(note)

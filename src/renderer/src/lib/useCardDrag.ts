@@ -75,9 +75,10 @@ export function useCardDrag(options: Options) {
       const begin = () => {
         clearTimeout(hold)
         const r = card.getBoundingClientRect()
-        grab.x = start.x - r.left
-        grab.y = start.y - r.top
-        setDrag({ item, width: r.width, height: r.height, order: opts.current.items.map((i) => i.id), combineId: null, overOut: false })
+        // The card is slightly enlarged under the mouse; the lifted copy has its real size.
+        grab.x = ((start.x - r.left) / r.width) * card.offsetWidth
+        grab.y = ((start.y - r.top) / r.height) * card.offsetHeight
+        setDrag({ item, width: card.offsetWidth, height: card.offsetHeight, order: opts.current.items.map((i) => i.id), combineId: null, overOut: false })
         document.documentElement.classList.add('dragging')
         frame = requestAnimationFrame(tick)
       }

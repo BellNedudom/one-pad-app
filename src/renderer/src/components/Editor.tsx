@@ -64,6 +64,8 @@ interface EditorProps {
   onToast(text: string): void
   /** The note was locked, its lock changed, or the lock was removed. */
   onLockChanged(note: Note): void
+  /** Close the note and lock it again right away. */
+  onLockNow(): void
   onRecoveryKey(text: string): void
   /** Ask the app to close the editor (runs prepareLeave). */
   onBack(): void
@@ -515,7 +517,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
             onRecoveryKey={props.onRecoveryKey}
             onLockNow={() => {
               setLockOpen(false)
-              props.onBack()
+              props.onLockNow()
             }}
             onClose={() => setLockOpen(false)}
           />
