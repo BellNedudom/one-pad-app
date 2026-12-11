@@ -76,6 +76,7 @@ export default function QuickNote() {
     // If saving fails the window stays, so the text can still be copied.
     const close = async () => {
       if (await flushRef.current()) api.closeQuick()
+      else api.closeCancel()
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {

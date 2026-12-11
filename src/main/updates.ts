@@ -15,7 +15,7 @@ const CHECK_EVERY_MS = 12 * 3_600_000
 /** Without a paid Apple certificate macOS refuses automatic updates, so there we open the download page. */
 const manual = process.platform === 'darwin'
 
-export function setupUpdates(deps: { auto: () => boolean; send: (s: UpdateStatus) => void; beforeInstall: () => Promise<void> }) {
+export function setupUpdates(deps: { auto: () => boolean; send: (s: UpdateStatus) => void; beforeInstall: () => Promise<void>; installFailed: () => void }) {
   let status: UpdateStatus = { state: app.isPackaged ? 'idle' : 'unsupported' }
   let updater: Promise<AppUpdater> | null = null
   /** Set while a check was started by the app itself: problems (no internet) stay quiet then. */
@@ -76,6 +76,11 @@ export function setupUpdates(deps: { auto: () => boolean; send: (s: UpdateStatus
     await deps.beforeInstall()
     // Silent, with the same settings as before, and start OnePad again afterwards.
     ;(await load()).quitAndInstall(true, true)
+    // Still running after a while: the installer could not be started.
+    setTimeout(() => {
+      deps.installFailed()
+      set({ state: 'error', during: 'download' })
+    }, 15_000)
   }
 
   const auto = () => {

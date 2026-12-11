@@ -23,6 +23,13 @@ let store: Store
 let settings: Settings = { ...DEFAULT_SETTINGS }
 let allowClose = false
 let quitting = false
+/** True once everything the windows need is set up. */
+let ready = false
+/** OnePad was opened a second time while it was still starting. */
+let openedAgain = false
+/** The notes, read while the window is still being made. Used once, for a faster start. */
+let firstList: Promise<Note[]> | null = null
+let loginItem: boolean | null = null
 /** Set while the main window is starting because a note should be shown in it. */
 let pendingNote: string | null = null
 let quick: ReturnType<typeof setupQuickNote>
@@ -83,7 +90,8 @@ function applySettings(): void {
   nativeTheme.themeSource = settings.theme
   quick.apply(settings)
   // Only the installed app may start with the computer, never a development or test copy.
-  if (app.isPackaged && !testDataDir && process.platform !== 'linux') {
+  if (app.isPackaged && !testDataDir && process.platform !== 'linux' && loginItem !== settings.launchAtLogin) {
+    loginItem = settings.launchAtLogin
     app.setLoginItemSettings({ openAtLogin: settings.launchAtLogin, args: ['--hidden'] })
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -295,6 +303,10 @@ function registerUpdateIpc(): void {
       await quick.closeWindow()
       allowClose = true // the UI has saved and closed the open note already
       quitting = true
+    },
+    installFailed: () => {
+      allowClose = false // still here: closing must save again
+      quitting = false
     }
   })
   ipcMain.handle('update:status', () => updates.status())
@@ -344,7 +356,11 @@ function registerIpc(): void {
     dataDir: store.root,
     version: app.getVersion()
   }))
-  ipcMain.handle('notes:list', () => store.listNotes())
+  ipcMain.handle('notes:list', () => {
+    const list = firstList ?? store.listNotes()
+    firstList = null
+    return list
+  })
   ipcMain.handle('notes:save', async (e, note: unknown, options: unknown) => {
     // The overview only has a blanked-out copy of a locked note. Never let that replace the real text.
     const lock = (note as Note | undefined)?.lock
@@ -448,10 +464,11 @@ if (!app.requestSingleInstanceLock()) {
   app.quit() // OnePad is already open: the running copy comes to the front instead
 } else {
   app.on('second-instance', () => {
-    if (store) showMain()
+    if (ready) showMain()
+    else openedAgain = true
   })
 
-  app.whenReady().then(async () => {
+  const start = async (): Promise<void> => {
     store = new Store(testDataDir || join(app.getPath('userData'), 'data'), {
       protect: protectKey,
       unprotect: unprotectKey,
@@ -467,13 +484,32 @@ if (!app.requestSingleInstanceLock()) {
     applySettings()
     // Started together with the computer: stay in the tray until needed.
     const hidden = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
-    if (!(hidden && settings.keepInTray)) createWindow()
-
+    if (openedAgain || !(hidden && settings.keepInTray)) {
+      firstList = store.listNotes()
+      firstList.catch(() => {}) // reported when the window asks for it
+      createWindow()
+    }
+    ready = true
     app.on('activate', () => showMain())
+  }
+  app.whenReady().then(start).catch((err) => {
+    // Without this, OnePad would keep running without a window and seem impossible to open.
+    console.error(err)
+    dialog.showErrorBox('OnePad', `เปิด OnePad ไม่สำเร็จ / OnePad could not start\n\n${err instanceof Error ? err.message : String(err)}`)
+    app.exit(1)
   })
 
   app.on('before-quit', () => {
     quitting = true
+  })
+
+  // Closing quits right away, but never in the middle of writing a file.
+  let waited = false
+  app.on('will-quit', (event) => {
+    if (waited || !store?.busy) return
+    event.preventDefault()
+    waited = true
+    void Promise.race([store.idle(), new Promise((r) => setTimeout(r, 5000))]).then(() => app.quit())
   })
 
   app.on('window-all-closed', () => {

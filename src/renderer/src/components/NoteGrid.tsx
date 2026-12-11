@@ -1,6 +1,6 @@
 // The cards on the overview: notes and folders, dragging, and the right-click menu.
 import { AnimatePresence, motion } from 'motion/react'
-import { forwardRef, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { forwardRef, memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { ExportFormat, Folder, Note, Settings } from '../../../shared/types'
 import { fontCss } from '../lib/fonts'
@@ -63,6 +63,9 @@ export function NoteGrid({
   actions: GridActions
 }) {
   const { t } = useI18n()
+  const actionsRef = useRef(actions)
+  actionsRef.current = actions
+  const today = new Date().toDateString()
   const [menu, setMenu] = useState<{ x: number; y: number; item: Item } | null>(null)
   const { drag, ghostRef, onPointerDown, onClickCapture } = useCardDrag({
     items,
@@ -163,8 +166,8 @@ export function NoteGrid({
       <NoteContent
         note={item.note}
         defaultFont={settings.fontFamily}
-        onTrash={() => actions.trash([item.id])}
-        onTogglePin={() => actions.togglePin(item.note)}
+        actions={actionsRef}
+        today={today}
       />
     ) : (
       <FolderContent folder={item.folder} notes={item.notes} />
@@ -275,16 +278,17 @@ const CardShell = forwardRef<HTMLDivElement, ShellProps>(function CardShell(
   )
 })
 
-function NoteContent({
+/** Memoised: with many notes on screen, only the cards whose note changed are drawn again. */
+const NoteContent = memo(function NoteContent({
   note,
   defaultFont,
-  onTrash,
-  onTogglePin
+  actions
 }: {
   note: Note
   defaultFont: Settings['fontFamily']
-  onTrash: () => void
-  onTogglePin: () => void
+  actions: RefObject<GridActions>
+  /** Only here so that "today" and "yesterday" are redrawn after midnight. */
+  today: string
 }) {
   const { t, lang } = useI18n()
   const { title, preview } = cardText(note, t)
@@ -319,17 +323,17 @@ function NoteContent({
           aria-label={pinLabel}
           title={pinLabel}
           aria-pressed={note.pinned}
-          onClick={onTogglePin}
+          onClick={() => actions.current.togglePin(note)}
         >
           <PinIcon size={15} />
         </button>
-        <button type="button" className="card-btn danger" aria-label={t.deleteNote} title={t.deleteNote} onClick={onTrash}>
+        <button type="button" className="card-btn danger" aria-label={t.deleteNote} title={t.deleteNote} onClick={() => actions.current.trash([note.id])}>
           <TrashIcon size={15} />
         </button>
       </div>
     </>
   )
-}
+})
 
 /** Blurred made-up lines: pretty, and unrelated to the real text. */
 function LockedPreview() {

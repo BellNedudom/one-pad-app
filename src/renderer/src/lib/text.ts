@@ -6,17 +6,43 @@ import type { Strings } from './i18n'
 const wordSegmenter = new Intl.Segmenter('th', { granularity: 'word' })
 const graphemeSegmenter = new Intl.Segmenter('th', { granularity: 'grapheme' })
 
-export function countWords(text: string): number {
+function countLineWords(text: string): number {
   let n = 0
   for (const s of wordSegmenter.segment(text)) if (s.isWordLike) n++
   return n
 }
 
-/** Characters as people see them (a consonant with its vowel/tone marks counts once), without line breaks. */
-export function countChars(text: string): number {
+/** Characters as people see them: a consonant with its vowel/tone marks counts once. */
+function countLineChars(text: string): number {
   let n = 0
-  for (const s of graphemeSegmenter.segment(text)) if (s.segment !== '\n' && s.segment !== '\r\n') n++
+  for (const _ of graphemeSegmenter.segment(text)) n++
   return n
+}
+
+export interface Counts {
+  words: number
+  chars: number
+}
+
+/**
+ * Counts words and characters (without line breaks). Remembers the result per line, so while
+ * typing only the line that changed is counted again, however long the note is.
+ */
+export function makeCounter(): (text: string) => Counts {
+  let known = new Map<string, Counts>()
+  return (text) => {
+    const now = new Map<string, Counts>()
+    const total = { words: 0, chars: 0 }
+    for (const line of text.split(/\r?\n/)) {
+      if (!line) continue
+      const c = now.get(line) ?? known.get(line) ?? { words: countLineWords(line), chars: countLineChars(line) }
+      now.set(line, c)
+      total.words += c.words
+      total.chars += c.chars
+    }
+    known = now
+    return total
+  }
 }
 
 export const isNoteEmpty = (n: Pick<Note, 'title' | 'content'>) => n.title.trim() === '' && n.content.trim() === ''
@@ -31,30 +57,51 @@ export function normalizeForSearch(text: string): string {
     .toLocaleLowerCase()
 }
 
+/** Searchable text per note. A changed note is a new object, so this never goes stale. */
+const searchable = new WeakMap<Note, string[]>()
+function searchText(note: Note): string[] {
+  let parts = searchable.get(note)
+  if (!parts) searchable.set(note, (parts = [note.title, note.content, ...note.tags.map((tag) => '#' + tag)].map(normalizeForSearch)))
+  return parts
+}
+
 export function noteMatches(note: Note, query: string): boolean {
   const q = normalizeForSearch(query.trim())
   if (!q) return true
-  if (note.tags.some((tag) => normalizeForSearch('#' + tag).includes(q))) return true
-  return normalizeForSearch(note.title).includes(q) || normalizeForSearch(note.content).includes(q)
+  return searchText(note).some((part) => part.includes(q))
 }
 
 /** Has a lock, and has not been unlocked since OnePad was opened. */
 export const isLocked = (n: Note): boolean => n.lock !== null && !n.lock.open
 
+/** The first lines that are not empty, until there are enough characters. Does not read the rest of a long note. */
+function firstLines(text: string, enough: number): string[] {
+  const out: string[] = []
+  let chars = 0
+  for (let at = 0; at < text.length && chars < enough; ) {
+    const end = text.indexOf('\n', at)
+    const line = text.slice(at, end < 0 ? undefined : end).trim()
+    if (line) {
+      out.push(line)
+      chars += line.length + 1
+    }
+    if (end < 0) break
+    at = end + 1
+  }
+  return out
+}
+
 /** Title and preview text shown on a card. Without a title, the first line becomes the title. */
 export function cardText(note: Note, t: Strings): { title: string; preview: string } {
   // The overview does not have the text of a locked note, and must not hint at it either.
   if (isLocked(note)) return { title: (note.lock!.showTitle && note.title.trim()) || t.lockedNote, preview: '' }
-  const lines = note.content.split(/\r?\n/).map((l) => l.trim())
-  if (note.title.trim()) {
-    return { title: note.title.trim(), preview: lines.filter(Boolean).join(' ').slice(0, 400) }
-  }
-  const firstIdx = lines.findIndex(Boolean)
-  if (firstIdx < 0) return { title: t.untitled, preview: '' }
-  return {
-    title: lines[firstIdx].slice(0, 200),
-    preview: lines.slice(firstIdx + 1).filter(Boolean).join(' ').slice(0, 400)
-  }
+  const title = note.title.trim()
+  const lines = firstLines(note.content, title ? 400 : 600)
+  if (title) return { title, preview: lines.join(' ').slice(0, 400) }
+  if (!lines.length) return { title: t.untitled, preview: '' }
+  // A first line that fills everything: look further for the preview.
+  const rest = lines.length > 1 ? lines.slice(1) : firstLines(note.content, lines[0].length + 400).slice(1)
+  return { title: lines[0].slice(0, 200), preview: rest.join(' ').slice(0, 400) }
 }
 
 // Thai dictionary order (เ แ โ ใ ไ are sorted by the consonant after them), then A–Z; "2" before "10".
@@ -62,7 +109,7 @@ const collator = new Intl.Collator(['th', 'en'], { numeric: true, sensitivity: '
 
 /** Pinned notes always come first. */
 export function sortNotes(notes: Note[], mode: Exclude<SortMode, 'manual'>, t: Strings): Note[] {
-  const titles = new Map(notes.map((n) => [n.id, cardText(n, t).title]))
+  const titles = mode === 'az' || mode === 'za' ? new Map(notes.map((n) => [n.id, cardText(n, t).title])) : new Map<string, string>()
   const byTitle = (a: Note, b: Note) => collator.compare(titles.get(a.id)!, titles.get(b.id)!)
   const compare = {
     updated: (a: Note, b: Note) => b.updatedAt - a.updatedAt,
@@ -75,26 +122,34 @@ export function sortNotes(notes: Note[], mode: Exclude<SortMode, 'manual'>, t: S
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
+// Making a formatter is slow, using one is fast.
+const formatters = new Map<string, Intl.DateTimeFormat>()
+function format(ms: number, lang: Language, kind: 'time' | 'day' | 'year'): string {
+  const key = lang + kind
+  let f = formatters.get(key)
+  if (!f) {
+    const options: Intl.DateTimeFormatOptions =
+      kind === 'time' ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', year: kind === 'year' ? 'numeric' : undefined }
+    formatters.set(key, (f = new Intl.DateTimeFormat(lang === 'th' ? 'th-TH' : 'en-US', options)))
+  }
+  return f.format(ms)
+}
+
 /** "วันนี้ 14:30", "เมื่อวาน 09:12", "8 ธ.ค. 2569" */
 export function formatDate(ms: number, lang: Language, t: Strings): string {
-  const locale = lang === 'th' ? 'th-TH' : 'en-US'
   const d = new Date(ms)
   const now = new Date()
-  const time = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+  const time = format(ms, lang, 'time')
   const dayDiff = Math.round((startOfDay(now) - startOfDay(d)) / 86_400_000)
   if (dayDiff === 0) return `${t.today} ${time}`
   if (dayDiff === 1) return `${t.yesterday} ${time}`
-  return d.toLocaleDateString(locale, {
-    day: 'numeric',
-    month: 'short',
-    year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric'
-  })
+  return format(ms, lang, d.getFullYear() === now.getFullYear() ? 'day' : 'year')
 }
 
 /** Like formatDate, but always with the time. */
 export function formatDateTime(ms: number, lang: Language, t: Strings): string {
   const day = formatDate(ms, lang, t)
-  const time = new Date(ms).toLocaleTimeString(lang === 'th' ? 'th-TH' : 'en-US', { hour: '2-digit', minute: '2-digit' })
+  const time = format(ms, lang, 'time')
   return day.endsWith(time) ? day : `${day} ${time}`
 }
 

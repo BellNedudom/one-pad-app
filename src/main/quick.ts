@@ -49,6 +49,7 @@ function trayImage(): Electron.NativeImage {
 export function setupQuickNote(deps: Deps) {
   let win: BrowserWindow | null = null
   let allowClose = false
+  let ackTimer: NodeJS.Timeout | undefined
   let shortcut = ''
   let works = true
 
@@ -87,7 +88,9 @@ export function setupQuickNote(deps: Deps) {
       if (allowClose || w.webContents.isDestroyed() || w.webContents.isCrashed()) return
       e.preventDefault()
       w.webContents.send('quick:close-requested')
-      setTimeout(() => {
+      // Only for a window that does not answer at all. If saving fails it stays open with its text.
+      clearTimeout(ackTimer)
+      ackTimer = setTimeout(() => {
         if (!w.isDestroyed()) w.destroy()
       }, 2000)
     })
@@ -108,6 +111,7 @@ export function setupQuickNote(deps: Deps) {
     }
   }
 
+  ipcMain.on('quick:close-ack', () => clearTimeout(ackTimer))
   ipcMain.on('quick:close', () => {
     allowClose = true
     win?.close()

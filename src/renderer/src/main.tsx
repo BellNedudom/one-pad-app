@@ -1,15 +1,17 @@
-import { lazy, StrictMode, Suspense } from 'react'
+import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './lib/fonts'
 import './styles.css'
 
 // The quick note window loads only its own small part, so it opens fast.
-const Screen = window.location.hash === '#quick' ? lazy(() => import('./QuickNote')) : lazy(() => import('./App'))
+// Loaded before rendering on purpose: React holds back content that arrives through
+// <Suspense> for 300 ms, which would be added to every start.
+const screen = window.location.hash === '#quick' ? import('./QuickNote') : import('./App')
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <Suspense>
+void screen.then(({ default: Screen }) =>
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
       <Screen />
-    </Suspense>
-  </StrictMode>
+    </StrictMode>
+  )
 )

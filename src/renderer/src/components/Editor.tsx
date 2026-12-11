@@ -20,7 +20,7 @@ import { History, type Snapshot } from '../lib/history'
 import { useI18n } from '../lib/i18n'
 import { bouncy, snappy, spring } from '../lib/motion'
 import { isMac, modKey, shortcut } from '../lib/platform'
-import { countChars, countWords, formatDate, isNoteEmpty } from '../lib/text'
+import { formatDate, isNoteEmpty, makeCounter } from '../lib/text'
 import { IconButton, Segmented, Stepper } from './Controls'
 import { Dialog } from './Dialog'
 import { HistorySheet } from './HistorySheet'
@@ -361,8 +361,8 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
   const popoverRef = useOutsideClick(popover, () => setPopover(false))
 
   const deferred = useDeferredValue(content)
-  const words = useMemo(() => countWords(deferred), [deferred])
-  const chars = useMemo(() => countChars(deferred), [deferred])
+  const [count] = useState(makeCounter)
+  const { words, chars } = useMemo(() => count(deferred), [count, deferred])
 
   const status: 'saving' | 'error' | 'dirty' | 'saved' | 'new' = saving
     ? 'saving'

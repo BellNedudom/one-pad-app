@@ -62,6 +62,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
 /** While someone keeps typing, an old version is kept at most this often. */
 const VERSION_EVERY_MS = 2 * 60_000
+/** Old versions of one note together hold at most this many characters (the newest one always stays). */
+const VERSIONS_MAX_CHARS = 10_000_000
 const NOTE_ID = /^[a-zA-Z0-9-]{8,64}$/
 
 const tmpName = (file: string) => `${file}.${randomBytes(6).toString('hex')}.tmp`
@@ -130,9 +132,11 @@ function queuedWrite(file: string, data: string): Promise<void> {
   const prev = queues.get(file) ?? Promise.resolve()
   const next = prev.catch(() => {}).then(() => writeAtomic(file, data))
   queues.set(file, next)
-  next.finally(() => {
-    if (queues.get(file) === next) queues.delete(file)
-  })
+  next
+    .catch(() => {})
+    .finally(() => {
+      if (queues.get(file) === next) queues.delete(file)
+    })
   return next
 }
 
@@ -362,6 +366,10 @@ export class Store {
   private locks = new Map<string, Promise<unknown>>()
   /** Keys of the notes that are unlocked right now. Only ever kept in memory. */
   private keys = new Map<string, Buffer>()
+  /** When an old version was last kept, so most saves do not need to read the version file. */
+  private versionKeptAt = new Map<string, number>()
+  /** Files that exist but could not be read. They are set aside before anything is written over them. */
+  private unread = new Set<string>()
   private lockState: LockState = { recoveryPub: null, oldRecoveryPubs: [], attempts: {} }
 
   constructor(root: string, device: DeviceKeys) {
@@ -430,6 +438,24 @@ export class Store {
     await fs.rename(file, join(dir, `${Date.now()}-${basename(file)}`)).catch(() => {})
   }
 
+  private setAsideIfUnread(file: string): void {
+    if (!this.unread.delete(file)) return
+    try {
+      mkdirSync(join(this.root, 'damaged'), { recursive: true })
+      renameSync(file, join(this.root, 'damaged', `${Date.now()}-${basename(file)}`))
+    } catch (err) {
+      if (!isMissing(err)) console.error('Could not set aside', file, err)
+    }
+  }
+
+  /** Resolves when everything that was asked to be written is on disk. */
+  async idle(): Promise<void> {
+    while (this.busy) await Promise.allSettled([...this.locks.values(), ...queues.values()])
+  }
+  get busy(): boolean {
+    return this.locks.size + queues.size > 0
+  }
+
   /** Runs jobs for the same note one after another, so they never mix. */
   private exclusive<T>(id: string, job: () => Promise<T>): Promise<T> {
     const prev = this.locks.get(id) ?? Promise.resolve()
@@ -443,8 +469,8 @@ export class Store {
     return run
   }
 
-  private async read(id: string): Promise<OnDisk | null> {
-    const locked = await readJson(this.path(id, 'locked'))
+  private async read(id: string, mayBeLocked = true): Promise<OnDisk | null> {
+    const locked = mayBeLocked ? await readJson(this.path(id, 'locked')) : null
     if (locked !== null) return { kind: 'locked', file: sanitizeLocked(locked) }
     const plain = await readJson(this.path(id, 'json'))
     return plain === null ? null : { kind: 'plain', note: sanitizeNote(plain) }
@@ -500,15 +526,20 @@ export class Store {
    */
   async listNotes(): Promise<Note[]> {
     const ids = new Set<string>()
+    const lockedIds = new Set<string>()
     for (const name of await fs.readdir(this.notesDir)) {
       const m = /^(.+)\.(json|locked)$/.exec(name)
-      if (m && NOTE_ID.test(m[1])) ids.add(m[1])
+      if (!m || !NOTE_ID.test(m[1])) continue
+      ids.add(m[1])
+      if (m[2] === 'locked') lockedIds.add(m[1])
     }
     const expired = Date.now() - TRASH_DAYS * 86_400_000
     const notes = await Promise.all(
       [...ids].map(async (id) => {
         try {
-          const found = await this.read(id)
+          // Looking for an encrypted file only where there is one halves the work. (If the note got
+          // locked this very moment, its readable file is gone and the full lookup finds it.)
+          const found = (await this.read(id, lockedIds.has(id))) ?? (await this.read(id))
           if (!found) return null
           const note = found.kind === 'plain' ? found.note : this.present(found.file)
           if (note.deletedAt !== null && note.deletedAt < expired) {
@@ -578,6 +609,7 @@ export class Store {
         await fs.rm(this.path(id, ext), { force: true })
       }
       this.forgetKey(id)
+      this.versionKeptAt.delete(id)
     })
   }
 
@@ -618,12 +650,17 @@ export class Store {
   private async keepVersion(old: Note, next: Note, force: boolean, secret?: { cid: string; key: Buffer }): Promise<void> {
     if (old.title === next.title && old.content === next.content) return
     if (!old.title.trim() && !old.content.trim()) return
+    // A big chunk of text disappearing at once is always worth a copy.
+    const bigCut = old.content.length > 200 && next.content.length < old.content.length / 2
+    const recent = (at: number) => !force && !bigCut && Date.now() - at < VERSION_EVERY_MS
+    if (recent(this.versionKeptAt.get(old.id) ?? 0)) return
     const versions = await this.readVersions(old.id, secret)
     const last = versions[0]
     if (last && last.title === old.title && last.content === old.content) return
-    // A big chunk of text disappearing at once is always worth a copy.
-    const bigCut = old.content.length > 200 && next.content.length < old.content.length / 2
-    if (!force && !bigCut && last && Date.now() - last.keptAt < VERSION_EVERY_MS) return
+    if (last && recent(last.keptAt)) {
+      this.versionKeptAt.set(old.id, last.keptAt)
+      return
+    }
     const version: NoteVersion = {
       id: randomBytes(8).toString('hex'),
       savedAt: old.updatedAt,
@@ -631,7 +668,10 @@ export class Store {
       title: old.title,
       content: old.content
     }
-    await this.writeVersions(old.id, [version, ...versions].slice(0, MAX_VERSIONS), secret)
+    let chars = 0
+    const kept = [version, ...versions].slice(0, MAX_VERSIONS).filter((v, i) => (chars += v.title.length + v.content.length) <= VERSIONS_MAX_CHARS || i === 0)
+    await this.writeVersions(old.id, kept, secret)
+    this.versionKeptAt.set(old.id, version.keptAt)
   }
 
   // ----- locking -----
@@ -929,15 +969,19 @@ export class Store {
 
   async loadLibrary(): Promise<Library> {
     try {
-      return sanitizeLibrary(await readJson(this.libraryFile))
+      const library = sanitizeLibrary(await readJson(this.libraryFile))
+      this.unread.delete(this.libraryFile)
+      return library
     } catch (err) {
-      if (!isDiskError(err)) await this.quarantine(this.libraryFile)
+      if (isDiskError(err)) this.unread.add(this.libraryFile)
+      else await this.quarantine(this.libraryFile)
       return { folders: [], order: [] }
     }
   }
 
   async saveLibrary(raw: unknown): Promise<Library> {
     const library = sanitizeLibrary(raw)
+    this.setAsideIfUnread(this.libraryFile)
     await queuedWrite(this.libraryFile, JSON.stringify(library, null, 2))
     return library
   }
@@ -946,16 +990,19 @@ export class Store {
     try {
       return mergeSettings(DEFAULT_SETTINGS, await readJson(this.settingsFile))
     } catch (err) {
-      if (!isDiskError(err)) await this.quarantine(this.settingsFile)
+      if (isDiskError(err)) this.unread.add(this.settingsFile)
+      else await this.quarantine(this.settingsFile)
       return { ...DEFAULT_SETTINGS }
     }
   }
 
   saveSettings(settings: Settings): Promise<void> {
+    this.setAsideIfUnread(this.settingsFile)
     return queuedWrite(this.settingsFile, JSON.stringify(settings, null, 2))
   }
 
   saveSettingsSync(settings: Settings): void {
+    this.setAsideIfUnread(this.settingsFile)
     writeAtomicSync(this.settingsFile, JSON.stringify(settings, null, 2))
   }
 }

@@ -9,6 +9,8 @@ export interface Snapshot {
 
 const GROUP_MS = 700
 const LIMIT = 300
+/** All steps together, in characters, so a very long note cannot fill the memory. */
+const LIMIT_CHARS = 20_000_000
 // Thai has no spaces between words, so a typing burst is also cut after this long.
 const GROUP_MAX_MS = 2000
 
@@ -37,8 +39,9 @@ export class History {
       this.stack.push(snap)
       this.index++
       this.groupStart = now
-      if (this.stack.length > LIMIT) {
-        this.stack.shift()
+      let chars = this.stack.reduce((sum, s) => sum + s.value.length, 0)
+      while (this.stack.length > LIMIT || (chars > LIMIT_CHARS && this.stack.length > 2)) {
+        chars -= this.stack.shift()!.value.length
         this.index--
       }
     }

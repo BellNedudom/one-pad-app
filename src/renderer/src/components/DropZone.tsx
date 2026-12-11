@@ -14,7 +14,7 @@ const folderAt = (e: DragEvent) =>
     .map((el) => el.closest<HTMLElement>('.folder-card[data-item-id]'))
     .find(Boolean) ?? null
 
-export function DropZone({ onFiles }: { onFiles: (data: DataTransfer, folderId: string | null) => void }) {
+export function DropZone({ onFiles }: { onFiles: (data: DataTransfer, folderId: string | null) => unknown }) {
   const { t } = useI18n()
   const [over, setOver] = useState<{ folder: string | null } | null>(null)
   const handler = useRef(onFiles)

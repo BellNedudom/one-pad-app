@@ -3,7 +3,9 @@
 const TEXT_FILE = /\.(txt|text|md|markdown)$/i
 const BACKUP_FILE = /\.onepad$/i
 const MAX_TEXT_BYTES = 5 * 1024 * 1024
-const MAX_FILES = 2000
+/** Notes added in one go, and files looked at while searching for them. */
+const MAX_NOTES = 2000
+const MAX_LOOKED_AT = 50_000
 
 export interface DroppedNote {
   title: string
@@ -18,6 +20,8 @@ export interface Dropped {
   backups: File[]
   /** How many files OnePad cannot read. */
   skipped: number
+  /** There were more files than can be added in one go. */
+  limited: boolean
 }
 
 /**
@@ -66,12 +70,23 @@ export async function readDrop(data: DataTransfer): Promise<Dropped> {
     .filter((i) => i.kind === 'file')
     .map((i) => ({ entry: i.webkitGetAsEntry(), file: i.getAsFile() }))
 
+  const result: Dropped = { notes: [], backups: [], skipped: 0, limited: false }
   const files: { file: File; folder: string | null }[] = []
+  let seen = 0
   const walk = async (dir: FileSystemDirectoryEntry, folder: string): Promise<void> => {
-    for (const e of await entriesIn(dir)) {
-      if (files.length >= MAX_FILES) return
+    const entries = await entriesIn(dir).catch(() => []) // a folder Windows does not let us open
+    for (const e of entries) {
+      if (files.length >= MAX_NOTES || ++seen > MAX_LOOKED_AT) {
+        result.limited = true
+        return
+      }
       if (e.isDirectory) await walk(e as FileSystemDirectoryEntry, folder)
-      else files.push({ file: await new Promise<File>((resolve, reject) => (e as FileSystemFileEntry).file(resolve, reject)), folder })
+      else if (!TEXT_FILE.test(e.name) && !BACKUP_FILE.test(e.name)) result.skipped++
+      else {
+        const file = await new Promise<File | null>((resolve) => (e as FileSystemFileEntry).file(resolve, () => resolve(null)))
+        if (file) files.push({ file, folder })
+        else result.skipped++
+      }
     }
   }
   for (const { entry, file } of picked) {
@@ -79,13 +94,13 @@ export async function readDrop(data: DataTransfer): Promise<Dropped> {
     else if (file) files.push({ file, folder: null })
   }
 
-  const result: Dropped = { notes: [], backups: [], skipped: 0 }
   for (const { file, folder } of files) {
     if (BACKUP_FILE.test(file.name)) {
       result.backups.push(file)
       continue
     }
-    const text = TEXT_FILE.test(file.name) && file.size <= MAX_TEXT_BYTES ? decodeText(new Uint8Array(await file.arrayBuffer())) : null
+    const bytes = TEXT_FILE.test(file.name) && file.size <= MAX_TEXT_BYTES ? await file.arrayBuffer().catch(() => null) : null
+    const text = bytes && decodeText(new Uint8Array(bytes))
     if (text === null) result.skipped++
     else result.notes.push({ ...toNote(file.name, text), createdAt: file.lastModified, folder })
   }

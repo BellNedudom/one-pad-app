@@ -73,7 +73,7 @@ export function SelectionBar({
           ]}
           onChange={(v) => onMove(v || null)}
         />
-        <IconButton label={t.deleteNote} danger disabled={!count} onClick={onTrash}>
+        <IconButton label={`${t.deleteNote} (Delete)`} danger disabled={!count} onClick={onTrash}>
           <TrashIcon />
         </IconButton>
         <button type="button" className="btn primary small" onClick={onDone}>

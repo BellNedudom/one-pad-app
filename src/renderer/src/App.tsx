@@ -25,6 +25,8 @@ import { isMac, isWin, modKey } from './lib/platform'
 import { blankNote, isLocked, newId, noteMatches, redact, sortNotes } from './lib/text'
 
 const api = window.onepad
+/** Asked for while the screen is still being prepared, so it can show the notes right away. */
+const firstData = Promise.all([api.getSettings(), api.listNotes(), api.getInfo(), api.getLibrary()])
 
 /** Where the editor grows from / shrinks back to. */
 interface Origin {
@@ -103,29 +105,36 @@ export default function App() {
   const editors = useRef(new Map<string, EditorHandle>())
   const openRef = useRef(open)
   openRef.current = open
+  /** Always the newest notes, also before the screen has caught up. Change both through changeNotes. */
   const notesRef = useRef(notes)
-  notesRef.current = notes
+  const changeNotes = useCallback((change: (prev: Note[]) => Note[]) => {
+    notesRef.current = change(notesRef.current)
+    setNotes(notesRef.current)
+  }, [])
   const busy = useRef(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const fabRef = useRef<HTMLButtonElement>(null)
 
+  const libraryRef = useRef(library)
+
   // ----- load -----
   useEffect(() => {
-    Promise.all([api.getSettings(), api.listNotes(), api.getInfo(), api.getLibrary()]).then(([s, n, i, l]) => {
+    void firstData.then(([s, n, i, l]) => {
+      libraryRef.current = l
       setLibrary(l)
       setSettings(s)
-      setNotes(n)
+      changeNotes(() => n)
       setInfo(i)
     })
     return api.onSettingsChanged(setSettings)
-  }, [])
+  }, [changeNotes])
 
   // ----- the quick note window -----
   const openNoteRef = useRef((_id: string) => {})
   useEffect(() => {
     const offs = [
       api.onNoteChanged((note) => putNote(note)),
-      api.onNoteRemoved((id) => setNotes((prev) => prev.filter((n) => n.id !== id))),
+      api.onNoteRemoved((id) => changeNotes((prev) => prev.filter((n) => n.id !== id))),
       api.onOpenNote((id) => openNoteRef.current(id))
     ]
     return () => offs.forEach((off) => off())
@@ -154,15 +163,17 @@ export default function App() {
   }, [])
 
   // ----- notes on disk -----
-  const putNote = useCallback((note: Note) => {
-    setNotes((prev) => {
-      const i = prev.findIndex((n) => n.id === note.id)
-      if (i < 0) return [note, ...prev]
-      const copy = prev.slice()
-      copy[i] = note
-      return copy
-    })
-  }, [])
+  const putNote = useCallback(
+    (note: Note) =>
+      changeNotes((prev) => {
+        const i = prev.findIndex((n) => n.id === note.id)
+        if (i < 0) return [note, ...prev]
+        const copy = prev.slice()
+        copy[i] = note
+        return copy
+      }),
+    [changeNotes]
+  )
 
   const persist = useCallback(
     async (note: Note, options?: SaveOptions) => putNote(await api.saveNote(note, options)),
@@ -175,8 +186,8 @@ export default function App() {
 
   const remove = useCallback(async (id: string) => {
     await api.deleteNote(id)
-    setNotes((prev) => prev.filter((n) => n.id !== id))
-  }, [])
+    changeNotes((prev) => prev.filter((n) => n.id !== id))
+  }, [changeNotes])
 
   /** Runs an action and tells the user if it failed. */
   const attempt = (job: Promise<unknown>) => job.catch((e) => (console.error(e), showToast({ text: t.actionFailed })))
@@ -190,8 +201,6 @@ export default function App() {
     )
 
   // ----- folders & manual order -----
-  const libraryRef = useRef(library)
-  libraryRef.current = library
   const changeLibrary = (change: (l: Library) => Library) => {
     const next = change(libraryRef.current)
     libraryRef.current = next
@@ -347,9 +356,8 @@ export default function App() {
   const backup = () => attempt(api.backup().then((r) => r && showToast({ text: t.backupDone(r.count) })))
   const reload = async () => {
     const [n, l] = await Promise.all([api.listNotes(), api.getLibrary()])
-    notesRef.current = n
     libraryRef.current = l
-    setNotes(n)
+    changeNotes(() => n)
     setLibrary(l)
   }
   const importBackup = async () => {
@@ -365,11 +373,15 @@ export default function App() {
   }
 
   // ----- files dropped on the window -----
+  /** Work that closing the window waits for. */
+  const adding = useRef<Promise<unknown>>(Promise.resolve())
   const addFiles = async (data: DataTransfer, ontoFolder: string | null) => {
     try {
       const dropped = await readDrop(data)
       let skipped = dropped.skipped
       let restored = 0
+      let failed = 0
+      const saved: Note[] = []
       for (const file of dropped.backups) {
         try {
           restored += (await api.importBackupData(new Uint8Array(await file.arrayBuffer()))).added
@@ -388,16 +400,28 @@ export default function App() {
         const now = Date.now()
         await changeLibrary((l) => ({ ...l, folders: [...l.folders, ...[...made].map(([name, id]) => ({ id, name: name.slice(0, 60), createdAt: now }))] }))
       }
+      const added = dropped.notes.map(({ title, content, createdAt, folder }) => ({
+        ...blankNote(into ?? (folder ? made.get(folder)! : null)),
+        title,
+        content,
+        createdAt
+      }))
+      // Several at a time, and shown together at the end: hundreds of files go quickly.
       const ids: string[] = []
-      for (const { title, content, createdAt, folder } of dropped.notes) {
-        const note = { ...blankNote(into ?? (folder ? made.get(folder)! : null)), title, content, createdAt }
-        await persist(note)
-        ids.push(note.id)
+      for (let i = 0; i < added.length; i += 16) {
+        const results = await Promise.allSettled(added.slice(i, i + 16).map((n) => api.saveNote(n)))
+        const done = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+        failed += results.length - done.length
+        ids.push(...done.map((n) => n.id))
+        saved.push(...done)
       }
+      changeNotes((prev) => [...saved, ...prev])
 
       const parts = [
         ids.length + restored > 0 || !skipped ? t.filesAdded(ids.length + restored) : '',
-        skipped ? t.filesSkipped(skipped) : ''
+        skipped ? t.filesSkipped(skipped) : '',
+        failed ? t.filesFailed(failed) : '',
+        dropped.limited ? t.filesLimited : ''
       ].filter(Boolean)
       showToast({
         text: parts.join(' · '),
@@ -432,7 +456,7 @@ export default function App() {
 
   /** Forgets the keys of these notes and takes their text out of the overview. */
   const relock = async (ids: string[]) => {
-    const hide = () => setNotes((prev) => prev.map((n) => (ids.includes(n.id) ? redact(n) : n)))
+    const hide = () => changeNotes((prev) => prev.map((n) => (ids.includes(n.id) ? redact(n) : n)))
     hide()
     await attempt(Promise.all(ids.map((id) => api.relockNote(id))))
     hide() // a change that was still being saved may have brought the text back
@@ -555,6 +579,17 @@ export default function App() {
   useEscape(leaveFolder, folder !== null && !open && !trashOpen)
   useEscape(() => setSelected(null), selected !== null && !open && !trashOpen)
 
+  /** The Delete key moves the chosen notes to the trash. False if it means something else right now. */
+  const deleteSelected = (): boolean => {
+    if (!selected?.size || open || trashOpen || settingsOpen || tagging || unlocking || unlockRequest || locking || recoveryKey) return false
+    const field = document.activeElement
+    if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value) return false
+    void trashMany([...selected])
+    return true
+  }
+  const deleteRef = useRef(deleteSelected)
+  deleteRef.current = deleteSelected
+
   const commandRef = useRef(runCommand)
   commandRef.current = runCommand
   const leaveRef = useRef(leaveEditor)
@@ -564,6 +599,11 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (!e.defaultPrevented && handleEscape()) e.preventDefault()
+        return
+      }
+      // On a Mac the key with "delete" on it is Backspace.
+      if ((e.key === 'Delete' || (isMac && e.key === 'Backspace')) && !e.repeat && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (deleteRef.current()) e.preventDefault()
         return
       }
       if (!modKey(e) || e.altKey || e.repeat) return
@@ -579,6 +619,10 @@ export default function App() {
     const offMenu = api.onMenuCommand((cmd) => void commandRef.current(cmd))
     const offClose = api.onCloseRequested(async () => {
       api.closeAck()
+      // A folder name that is still being typed counts too.
+      const field = document.activeElement
+      if (field instanceof HTMLElement && field.matches('.folder-name')) field.blur()
+      await Promise.all([tagQueue.current, adding.current])
       // The recovery key is shown only once: do not close over it.
       if (!recoveryShown.current && (await leaveRef.current())) api.closeOk()
       else api.closeCancel()
@@ -675,7 +719,7 @@ export default function App() {
                     count={selected.size}
                     total={items.length}
                     folders={library.folders}
-                    onAll={() => setSelected(new Set(selected.size === items.length ? [] : items.map((i) => i.id)))}
+                    onAll={() => setSelected(new Set(items.every((i) => selected.has(i.id)) ? [] : items.map((i) => i.id)))}
                     onTag={() => setTagging([...selected])}
                     onExport={(format) => void exportNotes([...selected], format)}
                     onMove={(to) => void moveMany([...selected], to)}
@@ -822,7 +866,7 @@ export default function App() {
             onClose={() => setSettingsOpen(false)}
           />
 
-          <DropZone onFiles={(data, folderId) => void addFiles(data, folderId)} />
+          <DropZone onFiles={(data, folderId) => (adding.current = addFiles(data, folderId))} />
           <RecoveryKeyDialog text={recoveryKey} onDone={() => setRecoveryKey(null)} />
           <Toast toast={toast} onHide={hideToast} />
         </div>

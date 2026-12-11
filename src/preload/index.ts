@@ -38,7 +38,11 @@ const api: OnePadApi = {
   quickShortcutWorks: () => ipcRenderer.invoke('quick:shortcut-works'),
   closeQuick: () => ipcRenderer.send('quick:close'),
   openInMain: (id) => ipcRenderer.send('quick:open-in-main', id),
-  onQuickCloseRequested: (cb) => listen<void>('quick:close-requested', () => cb()),
+  onQuickCloseRequested: (cb) => 
+    listen<void>('quick:close-requested', () => {
+      ipcRenderer.send('quick:close-ack')
+      cb()
+    }),
   takePendingNote: () => ipcRenderer.invoke('app:pending-note'),
   onOpenNote: (cb) => listen<string>('notes:open', cb),
   onNoteChanged: (cb) => listen<Note>('notes:changed', cb),
