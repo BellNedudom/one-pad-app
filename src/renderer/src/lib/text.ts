@@ -156,6 +156,14 @@ export function formatDateTime(ms: number, lang: Language, t: Strings): string {
 /** A note without its secrets, for when it is locked again. */
 export const redact = (n: Note): Note => (n.lock ? { ...n, title: n.lock.showTitle ? n.title : '', content: '', lock: { ...n.lock, open: false } } : n)
 
+/** A note in a folder that is locked again: nothing of it is shown, not even the title. */
+export const conceal = (n: Note): Note => ({
+  ...n,
+  title: '',
+  content: '',
+  lock: n.lock ? { ...n.lock, open: false } : { kind: 'pin', hint: null, device: false, recovery: false, showTitle: false, byFolder: true, open: false }
+})
+
 export function blankNote(folderId: string | null): Note {
   const now = Date.now()
   return {

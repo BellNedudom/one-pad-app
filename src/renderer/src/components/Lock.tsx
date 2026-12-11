@@ -1,8 +1,8 @@
-// Everything about locked notes: setting a lock, unlocking, "forgot code", and the recovery key.
+// Everything about locked notes and folders: setting a lock, unlocking, "forgot code", and the recovery key.
 import { AnimatePresence, motion, useAnimationControls } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { HINT_MAX, hintGivesAway, PASSWORD_MIN, PIN_MAX, PIN_MIN } from '../../../shared/types'
-import type { DeviceAuth, LockKind, LockStatus, Note, UnlockResult } from '../../../shared/types'
+import type { DeviceAuth, Folder, LockKind, LockOptions, LockStatus, Note, NoteLock, UnlockFailure, UnlockWay } from '../../../shared/types'
 import { useEscape } from '../lib/escape'
 import { useI18n, type Strings } from '../lib/i18n'
 import { bouncy, snappy } from '../lib/motion'
@@ -207,15 +207,52 @@ function NewCode({ onSubmit, children, submitLabel, onCancel, cancelLabel }: {
 
 // ---------- unlocking ----------
 
-export function UnlockSheet({
-  note,
+type LockInfo = Pick<NoteLock, 'kind' | 'hint' | 'device' | 'recovery'>
+
+/** Something that can be unlocked: a note, or a folder. `T` is what it gives when it opens. */
+export interface LockTarget<T> {
+  name: string
+  lock: LockInfo
+  folder: boolean
+  open: (way: UnlockWay) => Promise<{ ok: true; value: T } | UnlockFailure>
+  relock: () => Promise<void>
+  /** Returns the changed note, or nothing if what was opened is still right. */
+  changeCode: (kind: LockKind, code: string, hint: string) => Promise<T | void>
+}
+
+export const noteTarget = (note: Note, t: Strings): LockTarget<Note> => ({
+  name: cardText(note, t).title,
+  lock: note.lock!,
+  folder: false,
+  open: async (way) => {
+    const r = await api.unlockNote(note.id, way)
+    return r.ok ? { ok: true, value: r.note } : r
+  },
+  relock: () => api.relockNote(note.id),
+  changeCode: (kind, code, hint) => api.changeCode(note.id, kind, code, hint)
+})
+
+export const folderTarget = (folder: Folder, t: Strings): LockTarget<Note[]> => ({
+  name: folder.name || t.folder,
+  lock: folder.lock!,
+  folder: true,
+  open: async (way) => {
+    const r = await api.unlockFolder(folder.id, way)
+    return r.ok ? { ok: true, value: r.notes } : r
+  },
+  relock: () => api.relockFolder(folder.id),
+  changeCode: (kind, code, hint) => api.changeFolderCode(folder.id, kind, code, hint)
+})
+
+export function UnlockSheet<T>({
+  target,
   onUnlocked,
   onClose,
   closeOnUnlock
 }: {
-  note: Note
-  /** Called with the readable note. The sheet has played its opening animation by then. */
-  onUnlocked: (note: Note) => void
+  target: LockTarget<T>
+  /** Called with the readable note(s). The sheet has played its opening animation by then. */
+  onUnlocked: (value: T) => void
   onClose: () => void
   /** Skip the "choose a new code" step (used when several notes are unlocked in a row). */
   closeOnUnlock?: boolean
@@ -227,9 +264,9 @@ export function UnlockSheet({
   const [message, setMessage] = useState<string | null>(null)
   const [wait, setWait] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [opened, setOpened] = useState<Note | null>(null)
+  const [opened, setOpened] = useState<{ value: T } | null>(null)
   const shake = useAnimationControls()
-  const lock = note.lock!
+  const { lock } = target
   const alive = useRef(true)
   useEffect(() => {
     alive.current = true
@@ -244,28 +281,28 @@ export function UnlockSheet({
     return () => clearTimeout(id)
   }, [wait])
 
-  const finish = (n: Note) => setTimeout(() => onUnlocked(n), 340)
+  const finish = (value: T) => setTimeout(() => onUnlocked(value), 340)
 
-  const attempt = async (job: () => Promise<UnlockResult>, wrongText: string, viaForgot: boolean) => {
+  const attempt = async (way: UnlockWay, wrongText: string, viaForgot: boolean) => {
     if (busy) return
     setBusy(true)
     setMessage(null)
-    let result: UnlockResult
+    let result: { ok: true; value: T } | UnlockFailure
     try {
-      result = await job()
+      result = await target.open(way)
     } catch (e) {
       console.error(e)
       result = { ok: false, reason: 'unavailable' }
     }
     if (!alive.current) {
-      if (result.ok) void api.relockNote(note.id) // closed while waiting
+      if (result.ok) void target.relock() // closed while waiting
       return
     }
     setBusy(false)
     if (result.ok) {
-      setOpened(result.note)
+      setOpened({ value: result.value })
       if (viaForgot && !closeOnUnlock) setStep('new-code')
-      else finish(result.note)
+      else finish(result.value)
       return
     }
     if (result.reason === 'cancelled') return
@@ -278,20 +315,20 @@ export function UnlockSheet({
   }
 
   const tryCode = () => {
-    if (codeOk(lock.kind, code) && wait <= 0) void attempt(() => api.unlockNote(note.id, code), lock.kind === 'pin' ? t.wrongPin : t.wrongPassword, false)
+    if (codeOk(lock.kind, code) && wait <= 0) void attempt({ code }, lock.kind === 'pin' ? t.wrongPin : t.wrongPassword, false)
   }
-  // Unlocked through "forgot code" and then dismissed: the note is open, so just show it.
-  const close = () => (opened ? finish(opened) : onClose())
+  // Unlocked through "forgot code" and then dismissed: it is open, so just show it.
+  const close = () => (opened ? finish(opened.value) : onClose())
 
   return (
     <Sheet label={t.unlockTitle} onClose={close}>
       <motion.div animate={shake}>
         <Padlock open={opened !== null} />
-        <h2>{step === 'new-code' ? t.setNewCode : step === 'forgot' ? t.forgotTitle : cardText(note, t).title}</h2>
+        <h2>{step === 'new-code' ? t.setNewCode : step === 'forgot' ? t.forgotTitle : target.name}</h2>
 
         {step === 'code' && (
           <>
-            <p className="lock-sub">{lock.kind === 'pin' ? t.enterPin : t.enterPassword}</p>
+            <p className="lock-sub">{lock.kind === 'pin' ? t.enterPin(target.folder) : t.enterPassword(target.folder)}</p>
             <CodeField kind={lock.kind} value={code} onChange={setCode} onEnter={tryCode} label={lock.hint ?? (lock.kind === 'pin' ? 'PIN' : t.password)} autoFocus disabled={wait > 0 || opened !== null} />
             <p className="lock-note error" role="alert">
               {wait > 0 ? t.waitSeconds(wait) : message}
@@ -325,7 +362,7 @@ export function UnlockSheet({
                 type="button"
                 className="btn primary wide"
                 disabled={busy}
-                onClick={() => void attempt(() => api.unlockWithDevice(note.id), t.actionFailed, true)}
+                onClick={() => void attempt({ device: true }, t.actionFailed, true)}
               >
                 <ShieldIcon size={18} /> {busy ? t.working : t.confirmWith(deviceName(null, t))}
               </button>
@@ -336,7 +373,7 @@ export function UnlockSheet({
                 className="recovery-form"
                 onSubmit={(e) => {
                   e.preventDefault()
-                  if (recovery.trim()) void attempt(() => api.unlockWithRecovery(note.id, recovery), t.wrongRecovery, true)
+                  if (recovery.trim()) void attempt({ recovery }, t.wrongRecovery, true)
                 }}
               >
                 <input
@@ -375,8 +412,8 @@ export function UnlockSheet({
             cancelLabel={t.later}
             onCancel={close}
             onSubmit={async (kind, newCode, hint) => {
-              const changed = await api.changeCode(note.id, kind, newCode, hint)
-              finish(changed)
+              const changed = await target.changeCode(kind, newCode, hint)
+              finish(changed ?? opened!.value)
             }}
           />
         )}
@@ -409,7 +446,8 @@ function LockOptionRows({
   status: LockStatus | null
   device: boolean
   recovery: boolean
-  showTitle: boolean
+  /** Left out for a folder: its name is always readable. */
+  showTitle?: boolean
   onChange: (patch: { device?: boolean; recovery?: boolean; showTitle?: boolean }) => void
 }) {
   const { t } = useI18n()
@@ -431,7 +469,7 @@ function LockOptionRows({
           checked={recovery}
           onChange={(v) => onChange({ recovery: v })}
         />
-        <ToggleRow label={t.showTitleOnCard} hint={t.showTitleHint} checked={showTitle} onChange={(v) => onChange({ showTitle: v })} />
+        {showTitle !== undefined && <ToggleRow label={t.showTitleOnCard} hint={t.showTitleHint} checked={showTitle} onChange={(v) => onChange({ showTitle: v })} />}
       </div>
       <AnimatePresence>
         {(!device || deviceOff) && !recovery && (
@@ -457,51 +495,53 @@ const useLockStatus = () => {
 }
 
 export function SetLockSheet({
-  note,
-  onLocked,
-  onRecoveryKey,
+  folder = false,
+  onSubmit,
   onClose
 }: {
-  note: Note
-  /** Called with the (still unlocked) note after it was encrypted. */
-  onLocked: (note: Note) => void
-  onRecoveryKey: (text: string) => void
+  folder?: boolean
+  /** Does the locking. If it fails, the sheet stays open and says so. */
+  onSubmit: (options: LockOptions) => Promise<void>
   onClose: () => void
 }) {
   const { t } = useI18n()
   const status = useLockStatus()
   const [options, setOptions] = useState({ device: true, recovery: true, showTitle: true })
+  const label = folder ? t.lockFolder : t.lockNote
   return (
-    <Sheet label={t.lockNote} onClose={onClose}>
+    <Sheet label={label} onClose={onClose}>
       <Padlock open={false} />
-      <h2>{t.lockNote}</h2>
-      <p className="lock-sub">{t.lockIntro}</p>
+      <h2>{label}</h2>
+      <p className="lock-sub">{folder ? t.lockFolderIntro : t.lockIntro}</p>
       <NewCode
-        submitLabel={t.lockNote}
+        submitLabel={label}
         cancelLabel={t.cancel}
         onCancel={onClose}
-        onSubmit={async (kind, code, hint) => {
-          const { note: locked, recoveryKey } = await api.lockNote(note.id, { kind, code, hint, ...options })
-          if (recoveryKey) onRecoveryKey(recoveryKey)
-          onLocked(locked)
-        }}
+        onSubmit={(kind, code, hint) => onSubmit({ kind, code, hint, ...options })}
       >
-        <LockOptionRows status={status} {...options} onChange={(p) => setOptions((o) => ({ ...o, ...p }))} />
+        <LockOptionRows status={status} {...options} showTitle={folder ? undefined : options.showTitle} onChange={(p) => setOptions((o) => ({ ...o, ...p }))} />
       </NewCode>
     </Sheet>
   )
 }
 
 export function ManageLockSheet({
-  note,
-  onChanged,
-  onRecoveryKey,
+  lock,
+  showTitle,
+  folder = false,
+  onUpdate,
+  onChangeCode,
+  onRemove,
   onLockNow,
   onClose
 }: {
-  note: Note
-  onChanged: (note: Note) => void
-  onRecoveryKey: (text: string) => void
+  lock: LockInfo
+  /** Only for a note. */
+  showTitle?: boolean
+  folder?: boolean
+  onUpdate: (patch: { device?: boolean; recovery?: boolean; showTitle?: boolean }) => Promise<void>
+  onChangeCode: (kind: LockKind, code: string, hint: string) => Promise<void>
+  onRemove: () => Promise<void>
   onLockNow: () => void
   onClose: () => void
 }) {
@@ -510,8 +550,6 @@ export function ManageLockSheet({
   const [changing, setChanging] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null)
-  const lock = note.lock!
-
   const run = async (job: () => Promise<void>) => {
     setMessage(null)
     try {
@@ -532,7 +570,7 @@ export function ManageLockSheet({
           cancelLabel={t.cancel}
           onCancel={() => setChanging(false)}
           onSubmit={async (kind, code, hint) => {
-            onChanged(await api.changeCode(note.id, kind, code, hint))
+            await onChangeCode(kind, code, hint)
             setMessage({ text: t.codeChanged, error: false })
             setChanging(false)
           }}
@@ -545,19 +583,13 @@ export function ManageLockSheet({
     <Sheet label={t.lockSettings} onClose={onClose}>
       <Padlock open />
       <h2>{t.lockSettings}</h2>
-      <p className="lock-sub">{t.lockedWith(lock.kind === 'pin' ? 'PIN' : t.password)}</p>
+      <p className="lock-sub">{t.lockedWith(lock.kind === 'pin' ? 'PIN' : t.password, folder)}</p>
       <LockOptionRows
         status={status}
         device={lock.device}
         recovery={lock.recovery}
-        showTitle={lock.showTitle}
-        onChange={(patch) =>
-          void run(async () => {
-            const { note: next, recoveryKey } = await api.updateLock(note.id, patch)
-            onChanged(next)
-            if (recoveryKey) onRecoveryKey(recoveryKey)
-          })
-        }
+        showTitle={showTitle}
+        onChange={(patch) => void run(() => onUpdate(patch))}
       />
       <p className={`lock-note ${message?.error ? 'error' : 'good'}`}>{message?.text}</p>
       <div className="dialog-actions">
@@ -574,7 +606,7 @@ export function ManageLockSheet({
       <Dialog
         open={confirmRemove}
         title={t.removeLockTitle}
-        body={t.removeLockBody}
+        body={folder ? t.removeFolderLockBody : t.removeLockBody}
         onDismiss={() => setConfirmRemove(false)}
         actions={[
           { label: t.cancel, onClick: () => setConfirmRemove(false) },
@@ -584,7 +616,7 @@ export function ManageLockSheet({
             onClick: () => {
               setConfirmRemove(false)
               void run(async () => {
-                onChanged(await api.removeLock(note.id))
+                await onRemove()
                 onClose()
               })
             }

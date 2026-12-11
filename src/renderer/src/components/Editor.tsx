@@ -499,10 +499,10 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
         {lockOpen && saved && !saved.lock && (
           <SetLockSheet
             key="set"
-            note={saved}
-            onRecoveryKey={props.onRecoveryKey}
             onClose={() => setLockOpen(false)}
-            onLocked={(next) => {
+            onSubmit={async (options) => {
+              const { note: next, recoveryKey } = await window.onepad.lockNote(note.id, options)
+              if (recoveryKey) props.onRecoveryKey(recoveryKey)
               lockChanged(next)
               setLockOpen(false)
               props.onToast(t.noteLocked)
@@ -512,9 +512,15 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(prop
         {lockOpen && saved?.lock && (
           <ManageLockSheet
             key="manage"
-            note={saved}
-            onChanged={lockChanged}
-            onRecoveryKey={props.onRecoveryKey}
+            lock={saved.lock}
+            showTitle={saved.lock.showTitle}
+            onUpdate={async (patch) => {
+              const { note: next, recoveryKey } = await window.onepad.updateLock(note.id, patch)
+              lockChanged(next)
+              if (recoveryKey) props.onRecoveryKey(recoveryKey)
+            }}
+            onChangeCode={async (kind, code, hint) => lockChanged(await window.onepad.changeCode(note.id, kind, code, hint))}
+            onRemove={async () => lockChanged(await window.onepad.removeLock(note.id))}
             onLockNow={() => {
               setLockOpen(false)
               props.onLockNow()

@@ -36,6 +36,7 @@ interface HomeProps {
   nameFolder: boolean
   onLeaveFolder: () => void
   onRenameFolder: (id: string, name: string) => void
+  onLockFolder: (id: string) => void
   /** Cards can be dragged (not while searching or filtering). */
   canDrag: boolean
   actions: GridActions
@@ -171,6 +172,7 @@ export function Home(props: HomeProps) {
             autoName={props.nameFolder}
             onBack={props.onLeaveFolder}
             onRename={(name) => props.onRenameFolder(folder.id, name)}
+            onLock={() => props.onLockFolder(folder.id)}
           />
         )}
       </AnimatePresence>

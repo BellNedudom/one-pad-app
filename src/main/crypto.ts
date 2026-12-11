@@ -8,6 +8,9 @@
 //      code      key derived from the PIN/password with scrypt (slow on purpose)
 //      recovery  sealed to the public half of the recovery key (X25519)
 //      device    protected by the operating system (see device.ts)
+//  - A locked folder has a key pair. Its private half is wrapped in the same three ways, and
+//    the key of every note in it is sealed to the public half. So a note can be put into a
+//    locked folder without the code, but only be read again with it.
 //  - A wrong PIN cannot be told apart by looking at the file: unwrapping simply fails.
 
 import {
@@ -155,36 +158,67 @@ export function createRecoveryKey(): { text: string; pub: string } {
   return { text, pub: pub.toString('base64') }
 }
 
-export interface RecoveryWrap {
-  /** Public half of the recovery key this was sealed to. */
+/** A key that was sealed to a public key: only the private half opens it. */
+export interface SealedKey {
+  /** The public key this was sealed to. */
   pub: string
   eph: string
   box: string
 }
 
+const privateFromRaw = (raw: Buffer): KeyObject => {
+  const der = Buffer.concat([PKCS8, raw])
+  const key = createPrivateKey({ key: der, format: 'der', type: 'pkcs8' })
+  der.fill(0)
+  return key
+}
+
+/** The public half that belongs to the key of a folder (32 random bytes). */
+export const publicHalf = (secret: Buffer): string => rawPublic(createPublicKey(privateFromRaw(secret))).toString('base64')
+
 const sealKey = (shared: Buffer, eph: Buffer, pub: Buffer) =>
   Buffer.from(hkdfSync('sha256', shared, Buffer.concat([eph, pub]), 'onepad sealed note key v1', 32))
 
-export function sealToRecovery(noteKey: Buffer, pub: string, context: string): RecoveryWrap {
+function seal(key: Buffer, pub: string, context: string): SealedKey {
   const pubRaw = Buffer.from(pub, 'base64')
   const eph = generateKeyPairSync('x25519')
   const ephRaw = rawPublic(eph.publicKey)
   const kek = sealKey(diffieHellman({ privateKey: eph.privateKey, publicKey: publicFromRaw(pubRaw) }), ephRaw, pubRaw)
-  const wrap = { pub, eph: ephRaw.toString('base64'), box: encrypt(kek, noteKey, `${context}:recovery`) }
+  const wrap = { pub, eph: ephRaw.toString('base64'), box: encrypt(kek, key, context) }
   kek.fill(0)
   return wrap
 }
 
+function unseal(sealed: SealedKey, priv: KeyObject, context: string): Buffer {
+  const eph = Buffer.from(sealed.eph, 'base64')
+  const kek = sealKey(diffieHellman({ privateKey: priv, publicKey: publicFromRaw(eph) }), eph, Buffer.from(sealed.pub, 'base64'))
+  try {
+    return decrypt(kek, sealed.box, context)
+  } finally {
+    kek.fill(0)
+  }
+}
+
+export const sealToRecovery = (key: Buffer, pub: string, context: string): SealedKey => seal(key, pub, `${context}:recovery`)
+export const sealToFolder = (noteKey: Buffer, pub: string, context: string): SealedKey => seal(noteKey, pub, `${context}:folder`)
+
+/** The note key, or null if it was not sealed to this folder. */
+export function openWithFolder(sealed: SealedKey, secret: Buffer, context: string): Buffer | null {
+  try {
+    return unseal(sealed, privateFromRaw(secret), `${context}:folder`)
+  } catch {
+    return null
+  }
+}
+
 /** The note key, or null if this is not the right recovery key. */
-export function openWithRecovery(wrap: RecoveryWrap, text: string, context: string): Buffer | null {
+export function openWithRecovery(wrap: SealedKey, text: string, context: string): Buffer | null {
   const secret = parseRecoveryKey(text)
   if (!secret) return null
   try {
     const { priv, pub } = keyPairFromSecret(secret)
     if (pub.toString('base64') !== wrap.pub) return null
-    const eph = Buffer.from(wrap.eph, 'base64')
-    const kek = sealKey(diffieHellman({ privateKey: priv, publicKey: publicFromRaw(eph) }), eph, pub)
-    return decrypt(kek, wrap.box, `${context}:recovery`)
+    return unseal(wrap, priv, `${context}:recovery`)
   } catch {
     return null
   } finally {

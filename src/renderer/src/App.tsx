@@ -3,12 +3,12 @@
 import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { COLOR_IDS, MAX_TAGS } from '../../shared/types'
-import type { AppInfo, ExportFormat, Folder, Library, MenuCommand, Note, NoteMeta, SaveOptions, Settings } from '../../shared/types'
+import type { AppInfo, ExportFormat, Folder, Library, LockOptions, MenuCommand, Note, NoteMeta, SaveOptions, Settings } from '../../shared/types'
 import { DropZone } from './components/DropZone'
 import { Editor, type EditorHandle } from './components/Editor'
 import { Home } from './components/Home'
 import { NO_FILTER, type Filter } from './components/Labels'
-import { RecoveryKeyDialog, SetLockSheet, UnlockSheet } from './components/Lock'
+import { folderTarget, ManageLockSheet, noteTarget, RecoveryKeyDialog, SetLockSheet, UnlockSheet } from './components/Lock'
 import { SelectionBar } from './components/SelectionBar'
 import { SettingsSheet } from './components/SettingsSheet'
 import { TagSheet } from './components/TagSheet'
@@ -22,7 +22,7 @@ import { I18nContext, STRINGS } from './lib/i18n'
 import { buildItems, suggestFolderName } from './lib/library'
 import { softSpring, spring } from './lib/motion'
 import { isMac, isWin, modKey } from './lib/platform'
-import { blankNote, isLocked, newId, noteMatches, redact, sortNotes } from './lib/text'
+import { blankNote, conceal, isLocked, newId, noteMatches, redact, sortNotes } from './lib/text'
 
 const api = window.onepad
 /** Asked for while the screen is still being prepared, so it can show the notes right away. */
@@ -62,6 +62,9 @@ const sheetVariants: Variants = {
   })
 }
 
+/** Locked, and not unlocked since OnePad was opened. */
+const isShut = (f: Folder | undefined): boolean => !!f?.lock && !f.lock.open
+
 interface OpenState {
   note: Note
   isNew: boolean
@@ -88,6 +91,9 @@ export default function App() {
   /** The locked note the user is trying to open, and the one getting a lock from the overview. */
   const [unlocking, setUnlocking] = useState<Note | null>(null)
   const [locking, setLocking] = useState<Note | null>(null)
+  /** The locked folder the user is trying to open, and the one whose lock is being set up or changed. */
+  const [unlockingFolder, setUnlockingFolder] = useState<{ id: string; naming: boolean } | null>(null)
+  const [folderLockSheet, setFolderLockSheet] = useState<string | null>(null)
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null)
   /** Notes chosen with "select", or null when not choosing. */
   const [selected, setSelected] = useState<ReadonlySet<string> | null>(null)
@@ -179,6 +185,11 @@ export default function App() {
     async (note: Note, options?: SaveOptions) => putNote(await api.saveNote(note, options)),
     [putNote]
   )
+  /** Takes over newer copies of several notes. */
+  const putNotes = (fresh: Note[]) => {
+    const byId = new Map(fresh.map((n) => [n.id, n]))
+    changeNotes((prev) => [...prev.map((n) => byId.get(n.id) ?? n), ...fresh.filter((n) => !prev.some((p) => p.id === n.id))])
+  }
   const updateMeta = useCallback(
     async (id: string, patch: Partial<NoteMeta>) => putNote(await api.updateMeta(id, patch)),
     [putNote]
@@ -207,16 +218,28 @@ export default function App() {
     setLibrary(next)
     return attempt(api.saveLibrary(next))
   }
-  const folder = library.folders.find((f) => f.id === place.folderId) ?? null
+  const findFolder = (id: string | null | undefined) => libraryRef.current.folders.find((f) => f.id === id)
+  // Locking the folder that is being shown leaves it.
+  const folder = library.folders.find((f) => f.id === place.folderId && !isShut(f)) ?? null
   const leaveFolder = () => setPlace({ folderId: null, naming: false })
-  const openFolder = (id: string, naming = false) => setPlace({ folderId: id, naming })
+  const openFolder = (id: string, naming = false) => {
+    if (isShut(findFolder(id))) setUnlockingFolder({ id, naming })
+    else setPlace({ folderId: id, naming })
+  }
 
   const removeFolder = (id: string) =>
     changeLibrary((l) => ({ folders: l.folders.filter((f) => f.id !== id), order: l.order.filter((x) => x !== id) }))
 
   const moveToFolder = async (noteId: string, folderId: string | null) => {
-    const from = notesRef.current.find((n) => n.id === noteId)?.folderId
+    const note = notesRef.current.find((n) => n.id === noteId)
+    const from = note?.folderId
     await attempt(updateMeta(noteId, { folderId }))
+    if (note?.lock?.open && isShut(findFolder(folderId))) void api.relockNote(noteId)
+    if (from && findFolder(from)?.lock) {
+      const moved = notesRef.current.find((n) => n.id === noteId)
+      if (moved && !moved.lock && moved.folderId !== from && !findFolder(moved.folderId)?.lock) showToast({ text: t.noLongerEncrypted })
+      return // a locked folder stays, also when it is empty
+    }
     // Like on a phone: a folder disappears when its last note is taken out.
     if (from && from !== folderId && !notesRef.current.some((n) => n.id !== noteId && n.folderId === from && n.deletedAt === null)) {
       await removeFolder(from)
@@ -225,7 +248,7 @@ export default function App() {
   }
 
   const createFolder = async (name: string, noteIds: string[], inPlaceOf?: string) => {
-    const created: Folder = { id: newId(), name, createdAt: Date.now() }
+    const created: Folder = { id: newId(), name, createdAt: Date.now(), lock: null }
     await changeLibrary((l) => {
       const at = inPlaceOf ? l.order.indexOf(inPlaceOf) : -1
       const order = l.order.slice()
@@ -244,8 +267,72 @@ export default function App() {
   }
 
   const ungroup = async (id: string) => {
+    if (findFolder(id)?.lock) {
+      try {
+        await removeFolderLock(id)
+      } catch (e) {
+        console.error(e)
+        return showToast({ text: t.actionFailed })
+      }
+    }
     for (const n of notesRef.current.filter((n) => n.folderId === id)) await attempt(updateMeta(n.id, { folderId: null }))
     await removeFolder(id)
+  }
+
+  // ----- locked folders -----
+  const setFolderLocks = (lockOf: (f: Folder) => Folder['lock']) => {
+    libraryRef.current = { ...libraryRef.current, folders: libraryRef.current.folders.map((f) => ({ ...f, lock: lockOf(f) })) }
+    setLibrary(libraryRef.current)
+  }
+  /** Asks the main process how the folders are locked now. */
+  const refreshFolderLocks = async () => {
+    const { folders } = await api.getLibrary()
+    setFolderLocks((f) => folders.find((x) => x.id === f.id)?.lock ?? null)
+  }
+
+  const lockFolder = async (id: string, options: LockOptions) => {
+    const { notes: sealed, recoveryKey } = await api.lockFolder(id, options)
+    if (recoveryKey) setRecoveryKey(recoveryKey)
+    setFolderLockSheet(null)
+    putNotes(sealed)
+    await refreshFolderLocks()
+    await relockFolders([id]) // also locks notes in it that have their own code
+    showToast({ text: sealed.some((n) => !n.lock) ? t.folderPartlyLocked : t.folderLocked })
+  }
+
+  /** Forgets the keys of these folders and takes everything in them out of the overview. */
+  const relockFolders = async (ids: string[]) => {
+    const inside = (n: Note) => n.folderId !== null && ids.includes(n.folderId)
+    const own = notesRef.current.filter((n) => inside(n) && n.lock?.open).map((n) => n.id)
+    const hide = () => {
+      setFolderLocks((f) => (f.lock && ids.includes(f.id) ? { ...f.lock, open: false } : f.lock))
+      changeNotes((prev) => prev.map((n) => (inside(n) ? conceal(n) : n)))
+    }
+    hide()
+    setPlace((p) => (p.folderId && ids.includes(p.folderId) ? { folderId: null, naming: false } : p))
+    await attempt(Promise.all([...own.map((id) => api.relockNote(id)), ...ids.map((id) => api.relockFolder(id))]))
+    hide() // a change that was still being saved may have brought the text back
+  }
+
+  const removeFolderLock = async (id: string) => {
+    const readable = await api.removeFolderLock(id)
+    setFolderLockSheet(null)
+    putNotes(readable)
+    await refreshFolderLocks()
+  }
+
+  /** Deletes a locked folder, also without its code. It comes back when one of its notes is restored. */
+  const trashFolder = async (id: string) => {
+    const ids = notesRef.current.filter((n) => n.folderId === id && n.deletedAt === null).map((n) => n.id)
+    const setRemoved = (removed: boolean) => changeLibrary((l) => ({ ...l, folders: l.folders.map((f) => (f.id === id ? { ...f, removed } : f)) }))
+    const setDeleted = (deletedAt: number | null) => attempt(Promise.all(ids.map((x) => updateMeta(x, { deletedAt }))))
+    await setDeleted(Date.now())
+    await setRemoved(true)
+    if (place.folderId === id) leaveFolder()
+    showToast({
+      text: t.movedToTrash,
+      action: { label: t.undoAction, onClick: () => void setRemoved(false).then(() => setDeleted(null)) }
+    })
   }
 
   const reorder = (ids: string[]) => {
@@ -269,8 +356,7 @@ export default function App() {
     setSelected(null)
     setTimeout(() => {
       const note = notesRef.current.find((n) => n.id === id)
-      if (note && isLocked(note)) setUnlocking(note)
-      else if (note) showNote(note)
+      if (note) enterNote(note)
     }, 250)
   }
 
@@ -284,7 +370,7 @@ export default function App() {
 
   /** Adds cards to the selection. A folder stands for the notes in it. */
   const selectMany = (ids: string[]) => {
-    const found = ids.flatMap((id) => (library.folders.some((f) => f.id === id) ? liveNotes.filter((n) => n.folderId === id).map((n) => n.id) : [id]))
+    const found = ids.flatMap((id) => (library.folders.some((f) => f.id === id) ? readableNotes.filter((n) => n.folderId === id).map((n) => n.id) : [id]))
     if (found.length) setSelected((prev) => new Set([...(prev ?? []), ...found]))
   }
 
@@ -392,13 +478,13 @@ export default function App() {
       }
       if (dropped.backups.length) await reload()
 
-      const into = ontoFolder ?? place.folderId
+      const into = ontoFolder ?? folder?.id ?? null
       // A dropped folder becomes a folder in OnePad, unless the notes go into an existing one.
       const made = new Map<string, string>()
       if (!into) for (const { folder } of dropped.notes) if (folder && !made.has(folder)) made.set(folder, newId())
       if (made.size) {
         const now = Date.now()
-        await changeLibrary((l) => ({ ...l, folders: [...l.folders, ...[...made].map(([name, id]) => ({ id, name: name.slice(0, 60), createdAt: now }))] }))
+        await changeLibrary((l) => ({ ...l, folders: [...l.folders, ...[...made].map(([name, id]) => ({ id, name: name.slice(0, 60), createdAt: now, lock: null }))] }))
       }
       const added = dropped.notes.map(({ title, content, createdAt, folder }) => ({
         ...blankNote(into ?? (folder ? made.get(folder)! : null)),
@@ -444,8 +530,12 @@ export default function App() {
   const openNote = (id: string) => {
     if (openRef.current || trashOpen) return
     const note = notesRef.current.find((n) => n.id === id)
-    if (!note) return
-    if (isLocked(note)) setUnlocking(note)
+    if (note) enterNote(note)
+  }
+  /** Shows a note, asking for the code first if it is locked. */
+  const enterNote = (note: Note) => {
+    if (note.lock?.byFolder && note.folderId) openFolder(note.folderId)
+    else if (isLocked(note)) setUnlocking(note)
     else showNote(note)
   }
   const showNote = (note: Note) =>
@@ -495,25 +585,30 @@ export default function App() {
     }
   }
 
-  /** Locks every unlocked note again without asking (nobody is at the keyboard). */
+  /** Locks every unlocked note and folder again without asking (nobody is at the keyboard). */
   const lockNow = async (message?: string) => {
     setUnlocking(null)
+    setUnlockingFolder(null)
+    setFolderLockSheet(null)
     unlockRequest?.done(false)
     const cur = openRef.current
     let keep = ''
-    if (cur && notesRef.current.some((n) => n.id === cur.note.id && n.lock)) {
+    const curFolder = cur && findFolder((notesRef.current.find((n) => n.id === cur.note.id) ?? cur.note).folderId)
+    if (cur && (curFolder?.lock || notesRef.current.some((n) => n.id === cur.note.id && n.lock))) {
       const saved = (await editors.current.get(cur.note.id)?.saveForLock()) ?? true
       if (!saved) keep = cur.note.id // could not save: keep it open rather than lose text
       else if (openRef.current?.note.id === cur.note.id) finishClose()
     }
+    const folderIds = libraryRef.current.folders.filter((f) => f.lock?.open && !(keep && f.id === curFolder?.id)).map((f) => f.id)
     const ids = notesRef.current.filter((n) => n.lock?.open && n.id !== keep).map((n) => n.id)
-    if (!ids.length) return
+    if (!ids.length && !folderIds.length) return
     await relock(ids)
+    await relockFolders(folderIds)
     if (message) showToast({ text: message })
   }
   const lockNowRef = useRef(lockNow)
   lockNowRef.current = lockNow
-  const anyUnlocked = notes.some((n) => n.lock?.open)
+  const anyUnlocked = notes.some((n) => n.lock?.open) || library.folders.some((f) => f.lock?.open)
   const relockMinutes = settings?.relockAfter ?? 0
   const autoLockedText = t.autoLocked
   useEffect(() => {
@@ -538,6 +633,8 @@ export default function App() {
     if (openRef.current && !(await leaveEditor())) return
     setUnlocking(null)
     setLocking(null)
+    setUnlockingFolder(null)
+    setFolderLockSheet(null)
     setTrashOpen(false)
     setSelected(null)
     const note = blankNote(folder?.id ?? null)
@@ -581,7 +678,7 @@ export default function App() {
 
   /** The Delete key moves the chosen notes to the trash. False if it means something else right now. */
   const deleteSelected = (): boolean => {
-    if (!selected?.size || open || trashOpen || settingsOpen || tagging || unlocking || unlockRequest || locking || recoveryKey) return false
+    if (!selected?.size || open || trashOpen || settingsOpen || tagging || unlocking || unlockRequest || locking || unlockingFolder || folderLockSheet || recoveryKey) return false
     const field = document.activeElement
     if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value) return false
     void trashMany([...selected])
@@ -639,10 +736,17 @@ export default function App() {
   const deferredQuery = useDeferredValue(query)
   const liveNotes = useMemo(() => notes.filter((n) => n.deletedAt === null), [notes])
   const trashedNotes = useMemo(() => notes.filter((n) => n.deletedAt !== null).sort((a, b) => b.deletedAt! - a.deletedAt!), [notes])
-  const allTags = useMemo(() => [...new Set(liveNotes.flatMap((n) => n.tags))].sort((a, b) => a.localeCompare(b, 'th')), [liveNotes])
+  /** Without the notes in locked folders: search, filters, tags and choosing must not know about those. */
+  const readableNotes = useMemo(() => {
+    const shut = new Set(library.folders.filter(isShut).map((f) => f.id))
+    return shut.size ? liveNotes.filter((n) => !n.folderId || !shut.has(n.folderId)) : liveNotes
+  }, [liveNotes, library.folders])
+  /** Without locked folders that were deleted. */
+  const folders = useMemo(() => library.folders.filter((f) => !f.removed || liveNotes.some((n) => n.folderId === f.id)), [library.folders, liveNotes])
+  const allTags = useMemo(() => [...new Set(readableNotes.flatMap((n) => n.tags))].sort((a, b) => a.localeCompare(b, 'th')), [readableNotes])
   const folderId = folder?.id ?? null
   // Inside a folder, search and filters only look at that folder.
-  const notesHere = useMemo(() => (folderId ? liveNotes.filter((n) => n.folderId === folderId) : liveNotes), [liveNotes, folderId])
+  const notesHere = useMemo(() => (folderId ? readableNotes.filter((n) => n.folderId === folderId) : readableNotes), [readableNotes, folderId])
   const tagCounts = useMemo(
     () => allTags.map((name) => ({ name, count: notesHere.filter((n) => n.tags.includes(name)).length })).filter((x) => x.count > 0),
     [allTags, notesHere]
@@ -658,14 +762,17 @@ export default function App() {
   const searching = deferredQuery.trim() !== '' || activeFilter.tags.length + activeFilter.colors.length > 0 || selected !== null
   const items = useMemo(() => {
     const { tags, colors } = activeFilter
-    const matching = notesHere.filter(
+    // A locked folder still shows how many notes it has.
+    const matching = (searching || folderId ? notesHere : liveNotes).filter(
       (n) =>
         tags.every((x) => n.tags.includes(x)) &&
         (colors.length === 0 || (n.color !== null && colors.includes(n.color))) &&
         noteMatches(n, deferredQuery)
     )
-    return buildItems(matching, library, folderId, sortMode, t, searching)
-  }, [notesHere, activeFilter, deferredQuery, sortMode, t, library, folderId, searching])
+    return buildItems(matching, { ...library, folders }, folderId, sortMode, t, searching)
+  }, [notesHere, liveNotes, activeFilter, deferredQuery, sortMode, t, library, folders, folderId, searching])
+  const unlockFolder = unlockingFolder && library.folders.find((f) => f.id === unlockingFolder.id)
+  const lockSheetFolder = library.folders.find((f) => f.id === folderLockSheet)
   const hiddenIds = useMemo(() => (open ? [...closingIds, open.note.id] : closingIds), [open, closingIds])
 
   if (!settings) return <div className="boot" />
@@ -685,18 +792,22 @@ export default function App() {
           >
             <Home
               items={items}
-              folders={library.folders}
+              folders={folders}
               folder={folder}
               nameFolder={place.naming}
               onLeaveFolder={leaveFolder}
               onRenameFolder={(id, name) =>
                 void changeLibrary((l) => ({ ...l, folders: l.folders.map((f) => (f.id === id ? { ...f, name } : f)) }))
               }
+              onLockFolder={setFolderLockSheet}
               canDrag={!searching}
               actions={{
                 open: openNote,
                 openFolder,
                 ungroup: (id) => void ungroup(id),
+                lockFolder: setFolderLockSheet,
+                relockFolder: (id) => void relockFolders([id]).then(() => showToast({ text: t.folderLocked })),
+                trashFolder: (id) => void trashFolder(id),
                 trash: (ids) => void (ids.length === 1 && !selected ? trash(ids[0]) : trashMany(ids)),
                 relock: (id) => void relock([id]).then(() => showToast({ text: t.noteLocked })),
                 tag: setTagging,
@@ -718,7 +829,7 @@ export default function App() {
                     key="selection"
                     count={selected.size}
                     total={items.length}
-                    folders={library.folders}
+                    folders={folders}
                     onAll={() => setSelected(new Set(items.every((i) => selected.has(i.id)) ? [] : items.map((i) => i.id)))}
                     onTag={() => setTagging([...selected])}
                     onExport={(format) => void exportNotes([...selected], format)}
@@ -804,7 +915,7 @@ export default function App() {
             {unlocking && (
               <UnlockSheet
                 key={unlocking.id}
-                note={unlocking}
+                target={noteTarget(unlocking, t)}
                 onClose={() => setUnlocking(null)}
                 onUnlocked={(note) => {
                   setUnlocking(null)
@@ -816,7 +927,7 @@ export default function App() {
             {unlockRequest && (
               <UnlockSheet
                 key={`export-${unlockRequest.note.id}`}
-                note={unlockRequest.note}
+                target={noteTarget(unlockRequest.note, t)}
                 closeOnUnlock
                 onClose={() => unlockRequest.done(false)}
                 onUnlocked={(note) => {
@@ -828,15 +939,57 @@ export default function App() {
             {locking && (
               <SetLockSheet
                 key={locking.id}
-                note={locking}
                 onClose={() => setLocking(null)}
-                onRecoveryKey={setRecoveryKey}
-                onLocked={(note) => {
+                onSubmit={async (options) => {
+                  const { note, recoveryKey } = await api.lockNote(locking.id, options)
+                  if (recoveryKey) setRecoveryKey(recoveryKey)
                   setLocking(null)
                   putNote(redact(note))
                   void api.relockNote(note.id)
                   showToast({ text: t.noteLocked })
                 }}
+              />
+            )}
+            {unlockFolder?.lock && (
+              <UnlockSheet
+                key={`folder-${unlockFolder.id}`}
+                target={folderTarget(unlockFolder, t)}
+                onClose={() => setUnlockingFolder(null)}
+                onUnlocked={(inside) => {
+                  const { id, naming } = unlockingFolder!
+                  void attempt(
+                    refreshFolderLocks().then(() => {
+                      putNotes(inside)
+                      setUnlockingFolder(null)
+                      setPlace({ folderId: id, naming })
+                    })
+                  )
+                }}
+              />
+            )}
+            {lockSheetFolder && !lockSheetFolder.lock && (
+              <SetLockSheet key={`lock-${lockSheetFolder.id}`} folder onClose={() => setFolderLockSheet(null)} onSubmit={(options) => lockFolder(lockSheetFolder.id, options)} />
+            )}
+            {lockSheetFolder?.lock && (
+              <ManageLockSheet
+                key={`manage-${lockSheetFolder.id}`}
+                folder
+                lock={lockSheetFolder.lock}
+                onUpdate={async (patch) => {
+                  const { recoveryKey } = await api.updateFolderLock(lockSheetFolder.id, patch)
+                  if (recoveryKey) setRecoveryKey(recoveryKey)
+                  await refreshFolderLocks()
+                }}
+                onChangeCode={async (kind, code, hint) => {
+                  await api.changeFolderCode(lockSheetFolder.id, kind, code, hint)
+                  await refreshFolderLocks()
+                }}
+                onRemove={() => removeFolderLock(lockSheetFolder.id)}
+                onLockNow={() => {
+                  setFolderLockSheet(null)
+                  void relockFolders([lockSheetFolder.id]).then(() => showToast({ text: t.folderLocked }))
+                }}
+                onClose={() => setFolderLockSheet(null)}
               />
             )}
           </AnimatePresence>
@@ -845,7 +998,7 @@ export default function App() {
             {tagging && (
               <TagSheet
                 key="tags"
-                notes={liveNotes.filter((n) => tagging.includes(n.id))}
+                notes={readableNotes.filter((n) => tagging.includes(n.id))}
                 allTags={allTags}
                 onSet={(tag, on) => setTag(tagging, tag, on)}
                 onClose={() => setTagging(null)}

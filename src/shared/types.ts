@@ -75,7 +75,19 @@ export interface NoteLock {
   recovery: boolean
   /** The title is readable on the card without unlocking. */
   showTitle: boolean
+  /** The note has no code of its own: it opens together with its locked folder. */
+  byFolder: boolean
   /** Unlocked right now: this copy contains the text. */
+  open: boolean
+}
+
+/** What the UI may know about a locked folder. */
+export interface FolderLock {
+  kind: LockKind
+  hint: string | null
+  device: boolean
+  recovery: boolean
+  /** Unlocked right now: the notes in it can be read. */
   open: boolean
 }
 
@@ -95,10 +107,12 @@ export interface LockStatus {
   hasRecoveryKey: boolean
 }
 
-export type UnlockResult =
-  | { ok: true; note: Note }
-  | { ok: false; reason: 'wrong' | 'cancelled' | 'unavailable' }
-  | { ok: false; reason: 'wait'; seconds: number }
+/** The three ways into something locked. */
+export type UnlockWay = { code: string } | { recovery: string } | { device: true }
+
+export type UnlockFailure = { ok: false; reason: 'wrong' | 'cancelled' | 'unavailable' } | { ok: false; reason: 'wait'; seconds: number }
+export type UnlockResult = { ok: true; note: Note } | UnlockFailure
+export type FolderUnlockResult = { ok: true; notes: Note[] } | UnlockFailure
 
 /** Everything about a note except its text. Can be changed without opening it. */
 export type NoteMeta = Pick<Note, 'fontFamily' | 'fontSize' | 'autoSave' | 'pinned' | 'color' | 'tags' | 'folderId' | 'deletedAt'>
@@ -107,6 +121,10 @@ export interface Folder {
   id: string
   name: string
   createdAt: number
+  /** Null for a normal folder. Decided by the main process; ignored when saving the library. */
+  lock: FolderLock | null
+  /** A locked folder that was deleted: it comes back when a note in it is restored from the trash. */
+  removed?: boolean
 }
 
 /** Folders, and the order the user dragged things into. */
@@ -213,9 +231,7 @@ export interface OnePadApi {
   lockStatus(): Promise<LockStatus>
   /** Encrypts a note. `recoveryKey` is returned only when a new one was made: show it once. */
   lockNote(id: string, options: LockOptions): Promise<{ note: Note; recoveryKey: string | null }>
-  unlockNote(id: string, code: string): Promise<UnlockResult>
-  unlockWithDevice(id: string): Promise<UnlockResult>
-  unlockWithRecovery(id: string, recoveryKey: string): Promise<UnlockResult>
+  unlockNote(id: string, way: UnlockWay): Promise<UnlockResult>
   /** Forgets the key of an unlocked note. */
   relockNote(id: string): Promise<void>
   // These need the note to be unlocked at the moment.
@@ -223,6 +239,17 @@ export interface OnePadApi {
   updateLock(id: string, patch: Partial<Pick<NoteLock, 'device' | 'recovery' | 'showTitle'>>): Promise<{ note: Note; recoveryKey: string | null }>
   /** Turns it back into a normal, unencrypted note. */
   removeLock(id: string): Promise<Note>
+
+  /** Encrypts every note in a folder, and from then on every note that is put into it. The folder is locked right away. */
+  lockFolder(id: string, options: Omit<LockOptions, 'showTitle'>): Promise<{ notes: Note[]; recoveryKey: string | null }>
+  unlockFolder(id: string, way: UnlockWay): Promise<FolderUnlockResult>
+  relockFolder(id: string): Promise<void>
+  // These need the folder to be unlocked at the moment.
+  changeFolderCode(id: string, kind: LockKind, code: string, hint: string): Promise<void>
+  updateFolderLock(id: string, patch: Partial<Pick<FolderLock, 'device' | 'recovery'>>): Promise<{ recoveryKey: string | null }>
+  /** Turns its notes back into normal, unencrypted ones (except those with a lock of their own). */
+  removeFolderLock(id: string): Promise<Note[]>
+
   /** Makes a new recovery key and returns it. Show it once. */
   newRecoveryKey(): Promise<string>
   copyText(text: string): Promise<void>

@@ -11,7 +11,7 @@ import { setupQuickNote } from './quick'
 import { Store, mergeSettings, sanitizeNote } from './storage'
 import { setupUpdates } from './updates'
 import { DEFAULT_SETTINGS } from '../shared/types'
-import type { AppInfo, LockOptions, LockStatus, MenuCommand, Note, NoteLock, SaveOptions, Settings, UnlockResult, WindowState } from '../shared/types'
+import type { AppInfo, FolderLock, LockOptions, LockStatus, MenuCommand, Note, NoteLock, SaveOptions, Settings, UnlockFailure, UnlockWay, WindowState } from '../shared/types'
 
 const isMac = process.platform === 'darwin'
 const isWin = process.platform === 'win32'
@@ -406,25 +406,35 @@ function registerIpc(): void {
 
 function registerLockIpc(): void {
   ipcMain.handle('lock:status', async (): Promise<LockStatus> => ({ device: await deviceAuth(), hasRecoveryKey: store.hasRecoveryKey }))
-  ipcMain.handle('lock:set', (_e, id: unknown, o: LockOptions) =>
-    store.lockNote(String(id), {
-      kind: o.kind === 'password' ? 'password' : 'pin',
-      code: String(o.code),
-      hint: String(o.hint ?? ''),
-      device: o.device === true,
-      recovery: o.recovery === true,
-      showTitle: o.showTitle === true
-    })
-  )
-  ipcMain.handle('lock:open', (_e, id: unknown, code: unknown) => store.unlockWithCode(String(id), String(code)))
-  ipcMain.handle('lock:open-recovery', (_e, id: unknown, key: unknown) => store.unlockWithRecovery(String(id), String(key).slice(0, 200)))
-  ipcMain.handle('lock:open-device', async (_e, id: unknown): Promise<UnlockResult> => {
-    if (!(await store.canUseDeviceKey(String(id)))) return { ok: false, reason: 'unavailable' }
-    const message = settings.language === 'th' ? 'ยืนยันว่าเป็นคุณ เพื่อเปิดโน้ตที่ล็อกไว้ใน OnePad' : 'Confirm it is you to open a locked note in OnePad'
+  const cleanOptions = (o: LockOptions): LockOptions => ({
+    kind: o.kind === 'password' ? 'password' : 'pin',
+    code: String(o.code),
+    hint: String(o.hint ?? ''),
+    device: o.device === true,
+    recovery: o.recovery === true,
+    showTitle: o.showTitle === true
+  })
+  /** Opens a note or folder. Using this computer's protection always asks the operating system first. */
+  const openWith = async <T>(id: string, raw: unknown, open: (way: UnlockWay) => Promise<T>): Promise<T | UnlockFailure> => {
+    const way = (raw ?? {}) as { code?: unknown; recovery?: unknown }
+    if (typeof way.code === 'string') return open({ code: way.code })
+    if (typeof way.recovery === 'string') return open({ recovery: way.recovery.slice(0, 200) })
+    if (!(await store.canUseDeviceKey(id))) return { ok: false, reason: 'unavailable' }
+    const message = settings.language === 'th' ? 'ยืนยันว่าเป็นคุณ เพื่อเปิดสิ่งที่ล็อกไว้ใน OnePad' : 'Confirm it is you to open what you locked in OnePad'
     const result = await verifyUser(mainWindow, message)
     mainWindow?.focus()
-    return result === 'ok' ? store.unlockWithDeviceKey(String(id)) : { ok: false, reason: result }
-  })
+    return result === 'ok' ? open({ device: true }) : { ok: false, reason: result }
+  }
+  ipcMain.handle('lock:set', (_e, id: unknown, o: LockOptions) => store.lockNote(String(id), cleanOptions(o)))
+  ipcMain.handle('lock:open', (_e, id: unknown, way: unknown) => openWith(String(id), way, (w) => store.unlockNote(String(id), w)))
+  ipcMain.handle('folder:lock', (_e, id: unknown, o: LockOptions) => store.lockFolder(String(id), cleanOptions(o)))
+  ipcMain.handle('folder:open', (_e, id: unknown, way: unknown) => openWith(String(id), way, (w) => store.unlockFolder(String(id), w)))
+  ipcMain.handle('folder:close', (_e, id: unknown) => store.relockFolder(String(id)))
+  ipcMain.handle('folder:change-code', (_e, id: unknown, kind: unknown, code: unknown, hint: unknown) =>
+    store.changeFolderCode(String(id), kind === 'password' ? 'password' : 'pin', String(code), String(hint ?? ''))
+  )
+  ipcMain.handle('folder:update', (_e, id: unknown, patch: Partial<FolderLock>) => store.updateFolderLock(String(id), patch ?? {}))
+  ipcMain.handle('folder:remove-lock', (_e, id: unknown) => store.removeFolderLock(String(id)))
   ipcMain.handle('lock:close', (_e, id: unknown) => store.relock(String(id)))
   ipcMain.handle('lock:change-code', (_e, id: unknown, kind: unknown, code: unknown, hint: unknown) =>
     store.changeCode(String(id), kind === 'password' ? 'password' : 'pin', String(code), String(hint ?? ''))

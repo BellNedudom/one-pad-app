@@ -1,22 +1,26 @@
-// Shown above the cards while inside a folder: back button, editable name,
+// Shown above the cards while inside a folder: back button, editable name, lock button,
 // and the drop area for dragging a note back out.
 import { motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import type { Folder } from '../../../shared/types'
 import { useI18n } from '../lib/i18n'
 import { snappy, spring } from '../lib/motion'
-import { ChevronLeftIcon } from './Icons'
+import { IconButton } from './Controls'
+import { ChevronLeftIcon, LockIcon } from './Icons'
 
 export function FolderHeading({
   folder,
   autoName,
   onBack,
-  onRename
+  onRename,
+  onLock
 }: {
   folder: Folder
   autoName: boolean
   onBack: () => void
   onRename: (name: string) => void
+  /** Set up a lock, or open its settings if there is one. */
+  onLock: () => void
 }) {
   const { t } = useI18n()
   const [name, setName] = useState(folder.name)
@@ -73,6 +77,9 @@ export function FolderHeading({
         }}
       />
       <span className="drop-hint">{t.dropToRemove}</span>
+      <IconButton label={folder.lock ? t.lockSettings : t.lockFolder} active={folder.lock !== null} onClick={onLock}>
+        <LockIcon />
+      </IconButton>
     </motion.div>
   )
 }

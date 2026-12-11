@@ -22,6 +22,11 @@ export interface GridActions {
   open: (id: string) => void
   openFolder: (id: string, rename?: boolean) => void
   ungroup: (id: string) => void
+  /** Sets up a lock for a folder, or opens its settings if there is one. */
+  lockFolder: (id: string) => void
+  relockFolder: (id: string) => void
+  /** Moves a locked folder with everything in it to the trash. */
+  trashFolder: (id: string) => void
   trash: (ids: string[]) => void
   togglePin: (note: Note) => void
   lock: (id: string) => void
@@ -135,11 +140,18 @@ export function NoteGrid({
       ]
     }
     if (item.kind === 'folder') {
+      const { lock } = item.folder
+      const open: MenuEntry = { label: lock && !lock.open ? t.unlock : t.openItem, onClick: () => actions.openFolder(item.id) }
+      const trash: MenuEntry = { label: t.trashFolder, danger: true, onClick: () => actions.trashFolder(item.id) }
+      if (lock && !lock.open) return [open, trash]
       return [
-        { label: t.openItem, onClick: () => actions.openFolder(item.id) },
+        open,
         { label: t.rename, onClick: () => actions.openFolder(item.id, true) },
+        ...(lock ? [{ label: t.lockNow, onClick: () => actions.relockFolder(item.id) }] : []),
+        { label: lock ? t.lockSettingsMenu : t.lockFolderMenu, onClick: () => actions.lockFolder(item.id) },
         ...(item.notes.length ? [exportEntry(item.notes.map((n) => n.id))] : []),
-        { label: t.ungroup, onClick: () => actions.ungroup(item.id) }
+        { label: t.ungroup, onClick: () => actions.ungroup(item.id) },
+        ...(lock ? [trash] : [])
       ]
     }
     const { note } = item
@@ -352,19 +364,25 @@ function LockedPreview() {
 
 function FolderContent({ folder, notes }: { folder: Folder; notes: Note[] }) {
   const { t } = useI18n()
+  const { lock } = folder
   return (
     <>
-      <div className="folder-minis" aria-hidden="true">
-        {notes.slice(0, 4).map((n) => (
-          <span key={n.id} className={`folder-mini ${n.color ? `c-${n.color} tinted` : ''}`}>
-            {isLocked(n) && <LockIcon size={10} className="title-lock" />}
-            {cardText(n, t).title}
-          </span>
-        ))}
-      </div>
+      {lock && !lock.open ? (
+        <LockedPreview />
+      ) : (
+        <div className="folder-minis" aria-hidden="true">
+          {notes.slice(0, 4).map((n) => (
+            <span key={n.id} className={`folder-mini ${n.color ? `c-${n.color} tinted` : ''}`}>
+              {isLocked(n) && <LockIcon size={10} className="title-lock" />}
+              {cardText(n, t).title}
+            </span>
+          ))}
+        </div>
+      )}
       <h3 className="card-title">
         <FolderIcon size={16} />
         <span>{folder.name || t.folder}</span>
+        {lock && (lock.open ? <UnlockIcon size={14} /> : <LockIcon size={14} />)}
       </h3>
       <span className="card-date">{t.notesCount(notes.length)}</span>
     </>
