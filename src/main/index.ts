@@ -203,7 +203,7 @@ function createWindow(): void {
     mainWindow = null
     allowClose = false
     if (quitting) app.quit()
-    else if (settings.runInBackground && !settings.trayNoticeShown) {
+    else if (settings.keepInTray && !settings.trayNoticeShown) {
       settings.trayNoticeShown = true
       store.saveSettings(settings).catch((e) => console.error(e))
       quick.explainTray()
@@ -330,6 +330,10 @@ function registerFileIpc(): void {
     if (!mainWindow) return null
     const { filePaths } = await dialog.showOpenDialog(mainWindow, { filters, properties: ['openFile'] })
     return filePaths[0] ? store.restore(await readBackup(filePaths[0])) : null
+  })
+  ipcMain.handle('files:import-data', async (_e, bytes: unknown) => {
+    if (!(bytes instanceof Uint8Array)) throw new Error('Not a OnePad backup')
+    return store.restore(await readBackup(Buffer.from(bytes)))
   })
 }
 
@@ -463,7 +467,7 @@ if (!app.requestSingleInstanceLock()) {
     applySettings()
     // Started together with the computer: stay in the tray until needed.
     const hidden = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
-    if (!(hidden && settings.runInBackground)) createWindow()
+    if (!(hidden && settings.keepInTray)) createWindow()
 
     app.on('activate', () => showMain())
   })
@@ -473,6 +477,6 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.on('window-all-closed', () => {
-    if (quitting || !(isMac || settings.runInBackground)) app.quit()
+    if (quitting || !settings.keepInTray) app.quit()
   })
 }

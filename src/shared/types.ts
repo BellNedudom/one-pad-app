@@ -149,12 +149,11 @@ export interface Settings {
   alwaysOnTop: boolean
   sort: SortMode
   view: ViewMode
-  /** An open locked note locks itself again after this many minutes without activity. 0 = never. */
   /** Unlocked notes stay open until OnePad is closed (0), or lock again after this many idle minutes. */
   relockAfter: number
   quickShortcut: QuickShortcut
-  /** Closing the window keeps OnePad in the tray, so the quick note shortcut keeps working. */
-  runInBackground: boolean
+  /** Closing the window keeps OnePad in the tray, so the quick note shortcut keeps working. Off: closing quits. */
+  keepInTray: boolean
   launchAtLogin: boolean
   /** Look for a new version by itself. The only thing that uses the internet. */
   autoUpdate: boolean
@@ -174,7 +173,7 @@ export const DEFAULT_SETTINGS: Settings = {
   view: 'grid',
   relockAfter: 0,
   quickShortcut: 'CommandOrControl+Shift+Space',
-  runInBackground: true,
+  keepInTray: false,
   launchAtLogin: false,
   autoUpdate: true,
   trayNoticeShown: false
@@ -238,6 +237,8 @@ export interface OnePadApi {
   backup(): Promise<{ count: number } | null>
   /** Adds the notes of a .onepad file. Never overwrites anything. Null if cancelled. */
   importBackup(): Promise<{ added: number; skipped: number } | null>
+  /** The same for a .onepad file that was dropped on the window. */
+  importBackupData(bytes: Uint8Array): Promise<{ added: number; skipped: number }>
 
   /** Is the global quick note shortcut working (not taken by another program)? */
   quickShortcutWorks(): Promise<boolean>

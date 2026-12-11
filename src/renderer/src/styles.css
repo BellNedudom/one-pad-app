@@ -1578,6 +1578,47 @@ html.platform-mac .editor-bar {
   background: var(--field);
 }
 
+/* ---------- dropping files ---------- */
+
+.drop-zone {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 34px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.drop-zone::before {
+  content: '';
+  position: absolute;
+  inset: 10px;
+  border: 2px dashed var(--accent);
+  border-radius: 20px;
+}
+.drop-label {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 24px 13px 20px;
+  border-radius: 22px;
+}
+.drop-label svg {
+  flex: none;
+  color: var(--accent);
+}
+.drop-label b {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+}
+.drop-label small {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
 /* ---------- choosing notes ---------- */
 
 .marquee {

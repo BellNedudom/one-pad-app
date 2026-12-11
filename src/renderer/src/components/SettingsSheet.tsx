@@ -142,8 +142,8 @@ export function SettingsSheet({
 
               <Section title={t.quickNote}>
                 <QuickShortcutRow settings={settings} onChange={onChange} />
-                <Row label={t.runInBackground} hint={t.runInBackgroundHint}>
-                  <Switch label={t.runInBackground} checked={settings.runInBackground} onChange={(runInBackground) => onChange({ runInBackground })} />
+                <Row label={t.keepInTray} hint={t.keepInTrayHint}>
+                  <Switch label={t.keepInTray} checked={settings.keepInTray} onChange={(keepInTray) => onChange({ keepInTray })} />
                 </Row>
                 {(isWin || isMac) && (
                   <Row label={t.launchAtLogin}>
@@ -211,7 +211,7 @@ function QuickShortcutRow({ settings, onChange }: { settings: Settings; onChange
     <div className="settings-row column">
       <div className="row-text">
         <span className="row-label">{t.quickShortcut}</span>
-        <span className={`row-hint ${works ? '' : 'bad'}`}>{works ? t.quickShortcutHint : t.quickShortcutTaken}</span>
+        <span className={`row-hint ${works ? '' : 'bad'}`}>{!works ? t.quickShortcutTaken : settings.keepInTray ? t.quickShortcutHint : t.quickShortcutHintOpen}</span>
       </div>
       <Segmented
         label={t.quickShortcut}

@@ -119,11 +119,20 @@ export function setupQuickNote(deps: Deps) {
   })
   ipcMain.handle('quick:shortcut-works', () => works)
 
-  const tray = new Tray(trayImage())
-  tray.setToolTip('OnePad')
-  tray.on('click', () => {
-    if (!isMac) deps.showMain()
-  })
+  /** Only there while OnePad may keep running without a window. */
+  let tray: Tray | null = null
+  function showTray(show: boolean): void {
+    if (!show) {
+      tray?.destroy()
+      tray = null
+    } else if (!tray) {
+      tray = new Tray(trayImage())
+      tray.setToolTip('OnePad')
+      tray.on('click', () => {
+        if (!isMac) deps.showMain()
+      })
+    }
+  }
 
   function apply(settings: Settings): void {
     if (settings.quickShortcut !== shortcut) {
@@ -132,7 +141,8 @@ export function setupQuickNote(deps: Deps) {
       works = !shortcut || globalShortcut.register(shortcut, toggle)
     }
     const t = TEXT[settings.language]
-    tray.setContextMenu(
+    showTray(settings.keepInTray)
+    tray?.setContextMenu(
       Menu.buildFromTemplate([
         { label: t.open, click: () => deps.showMain() },
         { label: t.quick, accelerator: shortcut || undefined, registerAccelerator: false, click: () => (win ? win.show() : open()) },
@@ -157,7 +167,7 @@ export function setupQuickNote(deps: Deps) {
     /** Shown once, the first time the window is closed while OnePad keeps running. */
     explainTray() {
       const t = TEXT[deps.settings().language]
-      if (process.platform === 'win32') tray.displayBalloon({ title: t.noticeTitle, content: t.notice, iconType: 'info', noSound: true })
+      if (process.platform === 'win32') tray?.displayBalloon({ title: t.noticeTitle, content: t.notice, iconType: 'info', noSound: true })
     }
   }
 }

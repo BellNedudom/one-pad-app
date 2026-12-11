@@ -34,6 +34,7 @@ const api: OnePadApi = {
   exportNotes: (ids, format) => ipcRenderer.invoke('files:export', ids, format),
   backup: () => ipcRenderer.invoke('files:backup'),
   importBackup: () => ipcRenderer.invoke('files:import'),
+  importBackupData: (bytes) => ipcRenderer.invoke('files:import-data', bytes),
   quickShortcutWorks: () => ipcRenderer.invoke('quick:shortcut-works'),
   closeQuick: () => ipcRenderer.send('quick:close'),
   openInMain: (id) => ipcRenderer.send('quick:open-in-main', id),

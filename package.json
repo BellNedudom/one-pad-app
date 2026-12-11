@@ -1,7 +1,7 @@
 {
   "name": "onepad",
   "productName": "OnePad",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "OnePad — แอพจดโน้ตที่รวมทุกโน้ตไว้ที่เดียว",
   "main": "./out/main/index.js",
   "author": "BellNedudom",

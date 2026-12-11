@@ -4,6 +4,7 @@ import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/rea
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { COLOR_IDS, MAX_TAGS } from '../../shared/types'
 import type { AppInfo, ExportFormat, Folder, Library, MenuCommand, Note, NoteMeta, SaveOptions, Settings } from '../../shared/types'
+import { DropZone } from './components/DropZone'
 import { Editor, type EditorHandle } from './components/Editor'
 import { Home } from './components/Home'
 import { NO_FILTER, type Filter } from './components/Labels'
@@ -14,6 +15,7 @@ import { TagSheet } from './components/TagSheet'
 import { Toast, useToast } from './components/Toast'
 import { TrashView } from './components/TrashView'
 import { UpdateBanner, useUpdateStatus } from './components/Updates'
+import { readDrop } from './lib/dropFiles'
 import { handleEscape, useEscape } from './lib/escape'
 import { fontCss } from './lib/fonts'
 import { I18nContext, STRINGS } from './lib/i18n'
@@ -343,17 +345,75 @@ export default function App() {
 
   // ----- backup -----
   const backup = () => attempt(api.backup().then((r) => r && showToast({ text: t.backupDone(r.count) })))
+  const reload = async () => {
+    const [n, l] = await Promise.all([api.listNotes(), api.getLibrary()])
+    notesRef.current = n
+    libraryRef.current = l
+    setNotes(n)
+    setLibrary(l)
+  }
   const importBackup = async () => {
     try {
       const r = await api.importBackup()
       if (!r) return
-      const [n, l] = await Promise.all([api.listNotes(), api.getLibrary()])
-      setNotes(n)
-      setLibrary(l)
+      await reload()
       showToast({ text: t.importDone(r.added, r.skipped) })
     } catch (e) {
       console.error(e)
       showToast({ text: t.importFailed })
+    }
+  }
+
+  // ----- files dropped on the window -----
+  const addFiles = async (data: DataTransfer, ontoFolder: string | null) => {
+    try {
+      const dropped = await readDrop(data)
+      let skipped = dropped.skipped
+      let restored = 0
+      for (const file of dropped.backups) {
+        try {
+          restored += (await api.importBackupData(new Uint8Array(await file.arrayBuffer()))).added
+        } catch (e) {
+          console.error(e)
+          skipped++
+        }
+      }
+      if (dropped.backups.length) await reload()
+
+      const into = ontoFolder ?? place.folderId
+      // A dropped folder becomes a folder in OnePad, unless the notes go into an existing one.
+      const made = new Map<string, string>()
+      if (!into) for (const { folder } of dropped.notes) if (folder && !made.has(folder)) made.set(folder, newId())
+      if (made.size) {
+        const now = Date.now()
+        await changeLibrary((l) => ({ ...l, folders: [...l.folders, ...[...made].map(([name, id]) => ({ id, name: name.slice(0, 60), createdAt: now }))] }))
+      }
+      const ids: string[] = []
+      for (const { title, content, createdAt, folder } of dropped.notes) {
+        const note = { ...blankNote(into ?? (folder ? made.get(folder)! : null)), title, content, createdAt }
+        await persist(note)
+        ids.push(note.id)
+      }
+
+      const parts = [
+        ids.length + restored > 0 || !skipped ? t.filesAdded(ids.length + restored) : '',
+        skipped ? t.filesSkipped(skipped) : ''
+      ].filter(Boolean)
+      showToast({
+        text: parts.join(' · '),
+        action: ids.length
+          ? {
+              label: t.undoAction,
+              onClick: () =>
+                void attempt(Promise.all(ids.map((id) => updateMeta(id, { deletedAt: Date.now() })))).then(async () => {
+                  for (const id of made.values()) await removeFolder(id)
+                })
+            }
+          : undefined
+      })
+    } catch (e) {
+      console.error(e)
+      showToast({ text: t.actionFailed })
     }
   }
 
@@ -762,6 +822,7 @@ export default function App() {
             onClose={() => setSettingsOpen(false)}
           />
 
+          <DropZone onFiles={(data, folderId) => void addFiles(data, folderId)} />
           <RecoveryKeyDialog text={recoveryKey} onDone={() => setRecoveryKey(null)} />
           <Toast toast={toast} onHide={hideToast} />
         </div>

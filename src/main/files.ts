@@ -54,8 +54,8 @@ export async function writeBackup(store: Store, file: string): Promise<number> {
   return data.items.length
 }
 
-export async function readBackup(file: string): Promise<Record<string, unknown>> {
-  let raw = await fs.readFile(file)
+export async function readBackup(source: string | Buffer): Promise<Record<string, unknown>> {
+  let raw = typeof source === 'string' ? await fs.readFile(source) : source
   if (raw[0] === 0x1f && raw[1] === 0x8b) raw = await promisify(gunzip)(raw)
   const data = JSON.parse(raw.toString('utf8'))
   if (data?.app !== 'OnePad' || data.format !== 1) throw new Error('Not a OnePad backup')
