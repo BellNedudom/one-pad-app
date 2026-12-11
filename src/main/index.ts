@@ -459,6 +459,8 @@ if (testDataDir) app.setPath('userData', join(testDataDir, 'profile'))
 // Turn off browser features a notes app never uses, to save memory and CPU.
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaSessionService,SpareRendererForSitePerProcess,Translate')
 app.commandLine.appendSwitch('disable-background-networking')
+// Only the update check uses the network: no need for a separate process that does nothing else.
+app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess2')
 
 if (!app.requestSingleInstanceLock()) {
   app.quit() // OnePad is already open: the running copy comes to the front instead
